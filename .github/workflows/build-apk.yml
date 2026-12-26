@@ -16,7 +16,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -49,13 +49,6 @@ jobs:
       - name: Write local.properties
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
-
-      - name: Inspect Android namespace & applicationId
-        run: |
-          BUILD_GRADLE="android/app/build.gradle"
-          if [ -f "$BUILD_GRADLE" ]; then
-            grep -E "namespace|applicationId" "$BUILD_GRADLE" || true
-          fi
 
       - name: Ensure documentfile dependency & app_name
         run: |
@@ -178,21 +171,18 @@ jobs:
               @PluginMethod
               public void pickFolder(PluginCall call) {
                   Activity activity = getActivity();
-
-                  if (activity == null) {
+                  MainActivity target = MainActivity.getActiveInstance();
+                  if (target == null && activity instanceof MainActivity) {
+                      target = (MainActivity) activity;
+                  }
+                  if (target == null) {
                       call.reject("当前 Android Activity 不可用");
                       return;
                   }
-
-                  if (!(activity instanceof MainActivity)) {
-                      call.reject("当前 Activity 类型不正确: " + activity.getClass().getName());
-                      return;
-                  }
-
-                  MainActivity target = (MainActivity) activity;
-                  activity.runOnUiThread(() -> {
+                  final MainActivity host = target;
+                  host.runOnUiThread(() -> {
                       try {
-                          target.openFolderPickerNative();
+                          host.openFolderPickerNative();
                           call.resolve();
                       } catch (Exception e) {
                           call.reject("打开目录选择器失败: " + e.getMessage());
@@ -310,18 +300,13 @@ jobs:
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   activeInstance = new WeakReference<>(this);
+                  folderLauncher = registerForActivityResult(
+                          new ActivityResultContracts.StartActivityForResult(),
+                          result -> handleFolderActivityResult(result.getResultCode(), result.getData())
+                  );
                   registerPlugin(FolderPickerPlugin.class);
                   super.onCreate(savedInstanceState);
 
-              folderLauncher = registerForActivityResult(
-                      new ActivityResultContracts.StartActivityForResult(),
-                      result -> {
-                          android.util.Log.d("FolderPicker", "收到目录选择结果，resultCode=" + result.getResultCode());
-                          handleFolderActivityResult(result.getResultCode(), result.getData());
-                      }
-                  );
-
-                  activeInstance = new WeakReference<>(this);
                   restorePersistedState();
                   startLocalFileServer();
                   registerNativeBridgeNow();
@@ -775,18 +760,10 @@ jobs:
           }
           EOF
 
-      - name: Sync Capacitor Android & patch plugins manifest
+      - name: Sync Capacitor Android
         run: |
           npx cap sync android
-          cat <<'EOF' > android/app/src/main/assets/capacitor.plugins.json
-          [
-            {
-              "pkg": "FolderPicker",
-              "classpath": "com.yixin.repeater.FolderPickerPlugin"
-            }
-          ]
-          EOF
-          ls -la android/app/src/main/assets/capacitor.config.json android/app/src/main/assets/capacitor.plugins.json
+          ls -la android/app/src/main/assets/capacitor.config.json
 
       - name: Build Debug APK
         run: |
@@ -798,4 +775,3 @@ jobs:
         with:
           name: yixin-repeater-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
-
