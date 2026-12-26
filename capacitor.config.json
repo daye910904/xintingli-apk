@@ -1,8 +1,5 @@
 {
-  "appId": "com.local.yixin",
+  "appId": "com.xintingli.repeater",
   "appName": "听力复读机",
-  "webDir": "www",
-  "server": {
-    "androidScheme": "https"
-  }
+  "webDir": "www"
 }
