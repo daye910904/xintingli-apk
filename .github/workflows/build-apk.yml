@@ -166,6 +166,7 @@ jobs:
           cat <<'EOF' > android/app/src/main/java/com/yixin/repeater/FolderPickerPlugin.java
           package com.yixin.repeater;
 
+          import android.app.Activity;
           import com.getcapacitor.Plugin;
           import com.getcapacitor.PluginCall;
           import com.getcapacitor.PluginMethod;
@@ -176,13 +177,20 @@ jobs:
 
               @PluginMethod
               public void pickFolder(PluginCall call) {
-                  MainActivity target = MainActivity.getActiveInstance();
-                  if (target == null) {
-                      call.reject("MainActivity unavailable");
+                  Activity activity = getActivity();
+
+                  if (activity == null) {
+                      call.reject("当前 Android Activity 不可用");
                       return;
                   }
 
-                  target.runOnUiThread(() -> {
+                  if (!(activity instanceof MainActivity)) {
+                      call.reject("当前 Activity 类型不正确: " + activity.getClass().getName());
+                      return;
+                  }
+
+                  MainActivity target = (MainActivity) activity;
+                  activity.runOnUiThread(() -> {
                       try {
                           target.openFolderPickerNative();
                           call.resolve();
