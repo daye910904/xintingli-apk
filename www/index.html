@@ -223,17 +223,23 @@
     }
 
     async function openFolderPicker(retry = 0) {
-      if (hasNativeBridge()) {
+      const hasBridge = hasNativeBridge();
+      const capPlugin = window.Capacitor?.Plugins?.FolderPicker;
+      const hasCap = Boolean(capPlugin && typeof capPlugin.pickFolder === 'function');
+
+      if (hasBridge) {
         setImportStatus('调用原生桥目录选择器...');
         try {
           window.AndroidBridge.pickFolder();
           return;
         } catch (e) {
-          setImportStatus('原生桥调用失败: ' + (e?.message || e), 'err');
+          const msg = String(e?.message || e || '未知错误');
+          setImportStatus(`原生桥调用失败: ${msg}`, 'err');
+          showToast('原生桥调用失败: ' + msg, 6000);
+          return;
         }
       }
-      const capPlugin = window.Capacitor?.Plugins?.FolderPicker;
-      if (capPlugin && typeof capPlugin.pickFolder === 'function') {
+      if (hasCap) {
         setImportStatus('调用原生插件目录选择器...');
         try {
           await capPlugin.pickFolder();
@@ -254,8 +260,9 @@
         setTimeout(() => openFolderPicker(retry + 1), 350);
         return;
       }
-      setImportStatus('未检测到原生桥，已改用网页选文件夹', 'err');
-      showToast('未检测到原生桥，已改用网页选文件夹', 6000);
+      const diag = `Bridge=${hasBridge}, Cap=${hasCap}`;
+      setImportStatus(`未检测到原生桥 (${diag})，已改用网页选文件夹`, 'err');
+      showToast(`未检测到原生桥 (${diag})，已改用网页选文件夹`, 6000);
       dirInput.click();
     }
 
@@ -1074,3 +1081,4 @@
   </script>
 </body>
 </html>
+
