@@ -202,6 +202,8 @@
       importStatusEl.textContent = '状态：' + msg;
       importStatusEl.className = 'status-bar' + (level ? ' ' + level : '');
     }
+    window.setImportStatus = setImportStatus;
+
     function showToast(msg, duration = 4500) {
       toastEl.textContent = msg;
       toastEl.classList.add('show');
@@ -216,12 +218,26 @@
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
 
+    function hasNativeBridge() {
+      return Boolean(window.AndroidBridge && typeof window.AndroidBridge.pickFolder === 'function');
+    }
+
     async function openFolderPicker(retry = 0) {
+      if (hasNativeBridge()) {
+        setImportStatus('调用原生桥目录选择器...');
+        try {
+          window.AndroidBridge.pickFolder();
+          return;
+        } catch (e) {
+          setImportStatus('原生桥调用失败: ' + (e?.message || e), 'err');
+        }
+      }
       const capPlugin = window.Capacitor?.Plugins?.FolderPicker;
       if (capPlugin && typeof capPlugin.pickFolder === 'function') {
         setImportStatus('调用原生插件目录选择器...');
         try {
           await capPlugin.pickFolder();
+          return;
         } catch (e) {
           const msg = String(e?.message || e || '');
           if (!msg.toLowerCase().includes('cancel')) {
@@ -230,16 +246,11 @@
           } else {
             setImportStatus('已取消选择');
           }
+          return;
         }
-        return;
       }
-      if (window.AndroidBridge && typeof window.AndroidBridge.pickFolder === 'function') {
-        setImportStatus('调用原生桥目录选择器...');
-        window.AndroidBridge.pickFolder();
-        return;
-      }
-      if (retry < 3) {
-        setImportStatus(`等待原生桥就绪 (${retry + 1}/3)...`);
+      if (retry < 5) {
+        setImportStatus(`等待原生桥就绪 (${retry + 1}/5)...`);
         setTimeout(() => openFolderPicker(retry + 1), 350);
         return;
       }
@@ -268,6 +279,7 @@
           files.push(f);
         }
         await ingestFiles(files, 'dir');
+        try { window.AndroidBridge?.clearPendingFolder?.(); } catch {}
         setImportStatus(`已生成播放列表「${currentListName || cleanFolder}」（${files.length} 个文件）`, 'ok');
         showToast(`已生成播放列表「${currentListName || cleanFolder}」`, 4500);
       } catch (e) {
@@ -1054,6 +1066,10 @@
       renderList();
       drawWave();
       updateMediaSession();
+      try {
+        const last = window.AndroidBridge?.getLastStatus?.();
+        if (last) setImportStatus(last);
+      } catch {}
     });
   </script>
 </body>
