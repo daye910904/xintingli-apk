@@ -1,71 +1,67 @@
 name: Build Android APK
 
 on:
-  push:
-    branches: [ "main" ]
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: 24
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
-          distribution: "temurin"
-          java-version: "17"
+          distribution: temurin
+          java-version: 17
 
-      - name: Verify Android SDK env
+      - name: Setup Android SDK env
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_DIR"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          ls -la "$SDK_DIR"
 
-      - name: Install Capacitor dependencies
+      - name: Bootstrap Capacitor Android
         run: |
           if [ ! -f package.json ]; then
             npm init -y
             npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-            npx cap init "听力复读机" "com.yixin.repeater" --web-dir www
+            npx cap init "听力复读机" "com.xintingli.repeater" --web-dir www
             npx cap add android
           else
-            npm ci || npm install
+            if [ -f package-lock.json ]; then
+              npm ci
+            else
+              npm install
+            fi
             if [ ! -d android ]; then
               npx cap add android
             fi
           fi
 
-      - name: Write local.properties
+      - name: Configure Gradle & App Name
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
-
-      - name: Ensure documentfile dependency & app_name
-        run: |
           BUILD_GRADLE="android/app/build.gradle"
           if [ -f "$BUILD_GRADLE" ] && ! grep -q "androidx.documentfile:documentfile" "$BUILD_GRADLE"; then
-            sed -i 's/dependencies {/dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"/' "$BUILD_GRADLE"
+            sed -i 's/dependencies {/dependencies {\n implementation "androidx.documentfile:documentfile:1.0.1"/' "$BUILD_GRADLE"
           fi
           STRINGS_XML="android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
             sed -i 's|<string name="app_name">.*</string>|<string name="app_name">听力复读机</string>|g' "$STRINGS_XML"
           fi
 
-      - name: Write PlaybackForegroundService.java
+      - name: Write Native Bridge Sources
         run: |
-          mkdir -p android/app/src/main/java/com/yixin/repeater
-          cat <<'EOF' > android/app/src/main/java/com/yixin/repeater/PlaybackForegroundService.java
-          package com.yixin.repeater;
+          mkdir -p android/app/src/main/java/com/xintingli/repeater
+
+          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/PlaybackForegroundService.java
+          package com.xintingli.repeater;
 
           import android.app.Notification;
           import android.app.NotificationChannel;
@@ -80,7 +76,7 @@ jobs:
           import androidx.core.app.NotificationCompat;
 
           public class PlaybackForegroundService extends Service {
-              public static final String CHANNEL_ID = "yixin_silent_keepalive";
+              public static final String CHANNEL_ID = "xintingli_silent_keepalive";
               public static final int NOTIF_ID = 1001;
 
               private final IBinder binder = new LocalBinder();
@@ -132,7 +128,7 @@ jobs:
               public void updateState(boolean playing, String title, String artist) {
                   Notification n = buildNotification(
                           title != null && !title.isEmpty() ? title : "听力复读机",
-                          (playing ? "播放中 · " : "已暂停 · ") + (artist != null ? artist : "")
+                          (playing ? "播放中·" : "已暂停·") + (artist != null ? artist : "")
                   );
                   NotificationManager nm = getSystemService(NotificationManager.class);
                   if (nm != null) nm.notify(NOTIF_ID, n);
@@ -153,13 +149,11 @@ jobs:
           }
           EOF
 
-      - name: Write FolderPickerPlugin.java
-        run: |
-          mkdir -p android/app/src/main/java/com/yixin/repeater
-          cat <<'EOF' > android/app/src/main/java/com/yixin/repeater/FolderPickerPlugin.java
-          package com.yixin.repeater;
+          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/FolderPickerPlugin.java
+          package com.xintingli.repeater;
 
           import android.app.Activity;
+
           import com.getcapacitor.Plugin;
           import com.getcapacitor.PluginCall;
           import com.getcapacitor.PluginMethod;
@@ -176,7 +170,7 @@ jobs:
                       target = (MainActivity) activity;
                   }
                   if (target == null) {
-                      call.reject("当前 Android Activity 不可用");
+                      call.reject("当前Android Activity不可用");
                       return;
                   }
                   final MainActivity host = target;
@@ -185,18 +179,15 @@ jobs:
                           host.openFolderPickerNative();
                           call.resolve();
                       } catch (Exception e) {
-                          call.reject("打开目录选择器失败: " + e.getMessage());
+                          call.reject("打开目录选择器失败:" + e.getMessage());
                       }
                   });
               }
           }
           EOF
 
-      - name: Write MainActivity.java
-        run: |
-          mkdir -p android/app/src/main/java/com/yixin/repeater
-          cat <<'EOF' > android/app/src/main/java/com/yixin/repeater/MainActivity.java
-          package com.yixin.repeater;
+          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/MainActivity.java
+          package com.xintingli.repeater;
 
           import android.content.ComponentName;
           import android.content.Context;
@@ -248,7 +239,7 @@ jobs:
 
           public class MainActivity extends BridgeActivity {
               public static final int REQUEST_CODE_PICK_FOLDER = 9104;
-              private static final String PREFS_NAME = "yixin_picker_state";
+              private static final String PREFS_NAME = "xintingli_picker_state";
               private static final String KEY_STATUS_MSG = "last_status_msg";
               private static final String KEY_STATUS_LEVEL = "last_status_level";
               private static final String KEY_PENDING_NAME = "pending_folder_name";
@@ -265,7 +256,7 @@ jobs:
               private final Handler mainHandler = new Handler(Looper.getMainLooper());
               private final ExecutorService ioPool = Executors.newCachedThreadPool();
               private final Map<String, Long> lastKeyTs = new HashMap<>();
-              private final ConcurrentHashMap<String, File> servedFiles = new ConcurrentHashMap<>();
+              private final ConcurrentHashMap<String, File> serveFiles = new ConcurrentHashMap<>();
 
               private PlaybackForegroundService mediaService;
               private boolean bound = false;
@@ -375,7 +366,7 @@ jobs:
                   if (resultCode == RESULT_OK && data != null) {
                       Uri treeUri = data.getData();
                       if (treeUri == null) {
-                          notifyWebStatus("未获取到目录 URI", "err");
+                          notifyWebStatus("未获取到目录URI", "err");
                           return;
                       }
                       try {
@@ -386,7 +377,7 @@ jobs:
                       notifyWebStatus("已授权目录，开始扫描...", "");
                       handlePickedTreeUri(treeUri);
                   } else {
-                      notifyWebStatus("目录选择已取消 (code=" + resultCode + ")", "err");
+                      notifyWebStatus("目录选择已取消(code=" + resultCode + ")", "err");
                   }
               }
 
@@ -488,7 +479,7 @@ jobs:
                           return;
                       }
                       String id = URLDecoder.decode(path.substring("/media/".length()), StandardCharsets.UTF_8.name());
-                      File file = servedFiles.get(id);
+                      File file = serveFiles.get(id);
                       if (file == null || !file.exists()) {
                           out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                           return;
@@ -531,19 +522,17 @@ jobs:
                               notifyWebStatus("目录选择器尚未初始化", "err");
                               return;
                           }
-
                           Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                           intent.addFlags(
                                   Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                  | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                                  | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                                  | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                                          | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                          | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                                          | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                           );
-
                           notifyWebStatus("正在打开系统目录选择器...", "");
                           folderLauncher.launch(intent);
                       } catch (Exception e) {
-                          notifyWebStatus("打开目录选择器失败: " + e.getMessage(), "err");
+                          notifyWebStatus("打开目录选择器失败:" + e.getMessage(), "err");
                       }
                   });
               }
@@ -578,11 +567,10 @@ jobs:
                   try {
                       DocumentFile root = DocumentFile.fromTreeUri(this, treeUri);
                       if (root == null || !root.isDirectory()) {
-                          notifyWebStatus("无法访问该目录 (root null)", "err");
+                          notifyWebStatus("无法访问该目录(root null)", "err");
                           return;
                       }
                       String folderName = resolveFolderName(treeUri, root);
-
                       File cacheRoot = new File(getCacheDir(), "picked_trees/" + UUID.randomUUID());
                       if (!cacheRoot.exists()) cacheRoot.mkdirs();
 
@@ -596,7 +584,7 @@ jobs:
                       pendingFolderJson = jsonStr;
                       persistPendingFolder(finalFolderName, jsonStr);
                       runOnUiThread(() -> {
-                          Toast.makeText(this, "已扫描 " + count + " 个文件，正在生成列表...", Toast.LENGTH_SHORT).show();
+                          Toast.makeText(this, "已扫描 " + count + "个文件，正在生成列表...", Toast.LENGTH_SHORT).show();
                           WebView webView = getBridge() != null ? getBridge().getWebView() : null;
                           if (webView != null) {
                               String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
@@ -635,7 +623,7 @@ jobs:
                                   while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
                               }
                               if (!target.exists() || target.length() <= 0L) continue;
-                              servedFiles.put(id, target);
+                              serveFiles.put(id, target);
                               String url = localPort > 0
                                       ? "http://127.0.0.1:" + localPort + "/media/" + Uri.encode(id)
                                       : Uri.fromFile(target).toString();
@@ -676,7 +664,7 @@ jobs:
                           synchronized (pendingKeys) { pendingKeys.add(code); }
                           return;
                       }
-                      String js = "window.dispatchEvent(new CustomEvent('yixin-media-key',{detail:"
+                      String js = "window.dispatchEvent(new CustomEvent('xintingli-media-key',{detail:"
                               + JSONObject.quote(code) + "}));";
                       webView.evaluateJavascript(js, null);
                   });
@@ -690,7 +678,7 @@ jobs:
                       pendingKeys.clear();
                   }
                   for (String code : copy) {
-                      String js = "window.dispatchEvent(new CustomEvent('yixin-media-key',{detail:"
+                      String js = "window.dispatchEvent(new CustomEvent('xintingli-media-key',{detail:"
                               + JSONObject.quote(code) + "}));";
                       webView.evaluateJavascript(js, null);
                   }
@@ -765,13 +753,11 @@ jobs:
           npx cap sync android
           ls -la android/app/src/main/assets/capacitor.config.json
 
-      - name: Build Debug APK
-        run: |
-          cd android
-          ./gradlew assembleDebug
+      - name: Assemble Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: yixin-repeater-debug-apk
+          name: xintingli-repeater-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
