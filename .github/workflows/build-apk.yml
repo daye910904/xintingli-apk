@@ -645,34 +645,7 @@ jobs:
 
       - name: Patch Web Assets (Remove Folder Picker & Keepalive)
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("www/index.html")
-          if not p.exists():
-              raise SystemExit(0)
-
-          s = p.read_text(encoding="utf-8")
-          s = s.replace(
-              '<button class="btn btn-primary" onclick="openFolderPicker()">📁 选文件夹</button>',
-              '<button class="btn btn-primary" style="display:none" onclick="openFolderPicker()">📁 选文件夹</button>'
-          )
-          s = s.replace(
-              '点击「📁 选文件夹」或「📄 选文件」创建列表',
-              '点击「📄 选文件」创建列表'
-          )
-          old_fn = "async function openFolderPicker(retry = 0) {"
-          new_fn = "async function openFolderPicker(retry = 0) { filesInput.click(); return;"
-          if old_fn in s and new_fn not in s:
-              s = s.replace(old_fn, new_fn, 1)
-
-          hook = "if (code) dispatchMediaKey(String(code));"
-          better_hook = "if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }"
-          if hook in s and better_hook not in s:
-              s = s.replace(hook, better_hook, 1)
-
-          p.write_text(s, encoding="utf-8")
-          PY
+          python3 -c 'from pathlib import Path; p=Path("www/index.html"); s=p.read_text(encoding="utf-8") if p.exists() else ""; s=s.replace("<button class=\"btn btn-primary\" onclick=\"openFolderPicker()\">📁 选文件夹</button>","<button class=\"btn btn-primary\" style=\"display:none\" onclick=\"openFolderPicker()\">📁 选文件夹</button>").replace("点击「📁 选文件夹」或「📄 选文件」创建列表","点击「📄 选文件」创建列表").replace("async function openFolderPicker(retry = 0) {","async function openFolderPicker(retry = 0) { filesInput.click(); return;",1).replace("if (code) dispatchMediaKey(String(code));","if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }",1); p.write_text(s,encoding="utf-8") if p.exists() else None'
 
       - name: Sync Capacitor Android
         run: |
