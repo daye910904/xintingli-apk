@@ -68,7 +68,7 @@ jobs:
           fi
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
-            python3 -c 'from pathlib import Path; p=Path("android/app/src/main/AndroidManifest.xml"); xml=p.read_text(encoding="utf-8"); xml=xml.replace("<application","    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />\n    <application",1) if "android.permission.POST_NOTIFICATIONS" not in xml else xml; xml=xml.replace("<application","    <uses-permission android:name=\"android.permission.WAKE_LOCK\" />\n    <application",1) if "android.permission.WAKE_LOCK" not in xml else xml; svc="        <service android:name=\".PlaybackForegroundService\" android:enabled=\"true\" android:exported=\"false\" android:foregroundServiceType=\"mediaPlayback\" />\n    </application>"; xml=xml.replace("</application>",svc,1) if "PlaybackForegroundService" not in xml else xml; p.write_text(xml,encoding="utf-8")'
+            python3 -c 'from pathlib import Path; p=Path("android/app/src/main/AndroidManifest.xml"); xml=p.read_text(encoding="utf-8"); xml=xml.replace("<application","    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />\n    <uses-permission android:name=\"android.permission.WAKE_LOCK\" />\n    <uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" />\n    <application",1) if "RECEIVE_BOOT_COMPLETED" not in xml else xml; svc="        <service android:name=\".PlaybackForegroundService\" android:enabled=\"true\" android:exported=\"false\" android:foregroundServiceType=\"mediaPlayback\" />\n        <receiver android:name=\".BootReceiver\" android:enabled=\"true\" android:exported=\"true\"><intent-filter><action android:name=\"android.intent.action.BOOT_COMPLETED\" /><action android:name=\"android.intent.action.LOCKED_BOOT_COMPLETED\" /></intent-filter></receiver>\n    </application>"; xml=xml.replace("</application>",svc,1) if "BootReceiver" not in xml else xml; p.write_text(xml,encoding="utf-8")'
           fi
           cat <<'EOF' > android/build-repos.gradle
           allprojects {
@@ -99,6 +99,40 @@ jobs:
         run: |
           mkdir -p android/app/src/main/java/com/xintingli/repeater
           rm -f android/app/src/main/java/com/xintingli/repeater/FolderPickerPlugin.java
+
+          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/BootReceiver.java
+          package com.xintingli.repeater;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.os.Build;
+
+          public class BootReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  if (context == null || intent == null) return;
+                  String action = intent.getAction();
+                  if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
+                          && !Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)) {
+                      return;
+                  }
+                  try {
+                      Intent svc = new Intent(context, PlaybackForegroundService.class);
+                      svc.putExtra("from_boot", true);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          try {
+                              context.startForegroundService(svc);
+                          } catch (Exception ignored) {
+                              context.startService(svc);
+                          }
+                      } else {
+                          context.startService(svc);
+                      }
+                  } catch (Exception ignored) {}
+              }
+          }
+          EOF
 
           cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/PlaybackForegroundService.java
           package com.xintingli.repeater;
@@ -363,6 +397,26 @@ jobs:
                       MainActivity.dispatchKeyFromService(intent.getStringExtra("key_code"));
                   }
                   return START_STICKY;
+              }
+
+              @Override
+              public void onTaskRemoved(Intent rootIntent) {
+                  super.onTaskRemoved(rootIntent);
+                  try {
+                      Intent restart = new Intent(getApplicationContext(), PlaybackForegroundService.class);
+                      PendingIntent pi = PendingIntent.getService(
+                              getApplicationContext(),
+                              1098,
+                              restart,
+                              Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                                      ? PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE
+                                      : PendingIntent.FLAG_ONE_SHOT
+                      );
+                      android.app.AlarmManager am = (android.app.AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                      if (am != null) {
+                          am.set(android.app.AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 1500L, pi);
+                      }
+                  } catch (Exception ignored) {}
               }
 
               @Override
