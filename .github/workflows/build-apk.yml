@@ -233,6 +233,7 @@ jobs:
           import android.os.Handler;
           import android.os.IBinder;
           import android.os.Looper;
+          import android.util.Base64;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
@@ -920,6 +921,22 @@ jobs:
                   }
 
                   @JavascriptInterface
+                  public String readMediaBase64(String id) {
+                      if (id == null || id.isEmpty()) return "";
+                      File f = activity.resolveCachedFileById(id);
+                      if (f == null || !f.exists() || f.length() <= 0L || f.length() > 35L * 1024L * 1024L) return "";
+                      try (FileInputStream fis = new FileInputStream(f);
+                           ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                          byte[] buf = new byte[65536];
+                          int n;
+                          while ((n = fis.read(buf)) != -1) baos.write(buf, 0, n);
+                          return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                      } catch (Exception ignored) {
+                          return "";
+                      }
+                  }
+
+                  @JavascriptInterface
                   public void clearPendingFolder() {
                       activity.pendingFolderName = null;
                       activity.pendingFolderJson = null;
@@ -955,6 +972,7 @@ jobs:
       - name: Patch Web Assets for Folder Retry
         run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
 
           p = Path("www/index.html")
@@ -962,27 +980,40 @@ jobs:
               raise SystemExit(0)
 
           s = p.read_text(encoding="utf-8")
-          old_err = """    player.onerror = () => {
-            const err = player.error;
-            const code = err ? err.code : 0;
-            const msg = `播放错误(code=${code}) ${player.currentSrc || player.src || ''}`;
-            setImportStatus(msg, 'err');
-            showToast(msg, 5000);
-            playBtn.textContent = '▶';
-          };"""
-          new_err = """    player.onerror = () => {
+          replacement = """player.onerror = () => {
             const err = player.error;
             const code = err ? err.code : 0;
             const pl = playlists[currentListName];
             const curItem = pl && trackIdx >= 0 ? pl.tracks[trackIdx] : null;
-            if (code === 4 && curItem && !curItem.file && curItem.id && !player._retriedBridge && window.AndroidBridge?.getMediaUrl) {
-              player._retriedBridge = true;
-              const fresh = window.AndroidBridge.getMediaUrl(curItem.id);
-              if (fresh && fresh !== player.src) {
-                curItem.url = fresh;
-                player.src = fresh;
-                player.load();
-                return;
+            if (code === 4 && curItem && !curItem.file && curItem.id) {
+              if (!player._retriedBridge && window.AndroidBridge?.getMediaUrl) {
+                player._retriedBridge = true;
+                const fresh = window.AndroidBridge.getMediaUrl(curItem.id);
+                if (fresh && fresh !== player.src) {
+                  curItem.url = fresh;
+                  player.src = fresh;
+                  player.load();
+                  return;
+                }
+              }
+              if (!player._retriedBlob && window.AndroidBridge?.readMediaBase64) {
+                player._retriedBlob = true;
+                try {
+                  const b64 = window.AndroidBridge.readMediaBase64(curItem.id);
+                  if (b64) {
+                    const bin = atob(b64);
+                    const bytes = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    const blob = new Blob([bytes], { type: curItem.mime || 'audio/mpeg' });
+                    if (player._blobUrl) URL.revokeObjectURL(player._blobUrl);
+                    const blobUrl = URL.createObjectURL(blob);
+                    player._blobUrl = blobUrl;
+                    player.src = blobUrl;
+                    player.load();
+                    player.play().catch(() => {});
+                    return;
+                  }
+                } catch {}
               }
             }
             const msg = `播放错误(code=${code}) ${player.currentSrc || player.src || ''}`;
@@ -991,8 +1022,9 @@ jobs:
             playBtn.textContent = '▶';
           };"""
 
-          if old_err in s:
-              s = s.replace(old_err, new_err, 1)
+          pattern = re.compile(r"player\.onerror\s*=\s*\(\)\s*=>\s*\{.*?\n\s*\};", re.S)
+          if pattern.search(s):
+              s = pattern.sub(replacement, s, count=1)
               p.write_text(s, encoding="utf-8")
           PY
 
