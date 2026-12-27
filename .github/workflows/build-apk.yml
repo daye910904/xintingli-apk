@@ -22,7 +22,7 @@ jobs:
 
       - name: Setup Android SDK env
         run: |
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_DIR="\( {ANDROID_HOME:- \){ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
@@ -30,10 +30,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.npm
-          key: ${{ runner.os }}-cap6-gradle-${{ hashFiles('package-lock.json', 'package.json', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+            \~/.gradle/caches
+            \~/.gradle/wrapper
+            \~/.npm
+          key: \( {{ runner.os }}-cap6-gradle- \){{ hashFiles('package-lock.json', 'package.json', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-cap6-gradle-
 
@@ -58,18 +58,62 @@ jobs:
       - name: Configure Gradle, Manifest & App Name
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
+
           BUILD_GRADLE="android/app/build.gradle"
           if [ -f "$BUILD_GRADLE" ] && ! grep -q "androidx.media:media" "$BUILD_GRADLE"; then
             sed -i 's/dependencies {/dependencies {\n    implementation "androidx.media:media:1.7.0"/' "$BUILD_GRADLE"
           fi
+
           STRINGS_XML="android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
             sed -i 's|<string name="app_name">.*</string>|<string name="app_name">听力复读机</string>|g' "$STRINGS_XML"
           fi
+
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
-            python3 -c 'from pathlib import Path; p=Path("android/app/src/main/AndroidManifest.xml"); xml=p.read_text(encoding="utf-8"); xml=xml.replace("<application","    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />\n    <uses-permission android:name=\"android.permission.WAKE_LOCK\" />\n    <uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" />\n    <application",1) if "RECEIVE_BOOT_COMPLETED" not in xml else xml; svc="        <service android:name=\".PlaybackForegroundService\" android:enabled=\"true\" android:exported=\"false\" android:foregroundServiceType=\"mediaPlayback\" />\n        <receiver android:name=\".BootReceiver\" android:enabled=\"true\" android:exported=\"true\"><intent-filter><action android:name=\"android.intent.action.BOOT_COMPLETED\" /><action android:name=\"android.intent.action.LOCKED_BOOT_COMPLETED\" /></intent-filter></receiver>\n    </application>"; xml=xml.replace("</application>",svc,1) if "BootReceiver" not in xml else xml; p.write_text(xml,encoding="utf-8")'
+            python3 << 'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          xml = p.read_text(encoding="utf-8")
+
+          perms = [
+              'android.permission.FOREGROUND_SERVICE',
+              'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+              'android.permission.WAKE_LOCK',
+              'android.permission.RECEIVE_BOOT_COMPLETED',
+              'android.permission.POST_NOTIFICATIONS',
+              'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+          ]
+          for perm in perms:
+              tag = f'<uses-permission android:name="{perm}" />'
+              if tag not in xml:
+                  xml = xml.replace("<application", f"    {tag}\n    <application", 1)
+
+          if "PlaybackForegroundService" not in xml:
+              svc = '''        <service
+              android:name=".PlaybackForegroundService"
+              android:enabled="true"
+              android:exported="false"
+              android:foregroundServiceType="mediaPlayback"
+              android:stopWithTask="false" />
+          <receiver
+              android:name=".BootReceiver"
+              android:enabled="true"
+              android:exported="true">
+              <intent-filter>
+                  <action android:name="android.intent.action.BOOT_COMPLETED" />
+                  <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                  <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                  <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+              </intent-filter>
+          </receiver>
+      </application>'''
+              xml = xml.replace("</application>", svc, 1)
+
+          p.write_text(xml, encoding="utf-8")
+          PY
           fi
+
           cat <<'EOF' > android/build-repos.gradle
           allprojects {
               repositories {
@@ -87,6 +131,7 @@ jobs:
           if [ -f android/build.gradle ] && ! grep -q "build-repos.gradle" android/build.gradle; then
             echo 'apply from: "build-repos.gradle"' >> android/build.gradle
           fi
+
           cat <<'EOF' > android/gradle.properties
           org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
           org.gradle.caching=true
@@ -113,17 +158,21 @@ jobs:
               public void onReceive(Context context, Intent intent) {
                   if (context == null || intent == null) return;
                   String action = intent.getAction();
-                  if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
-                          && !Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)) {
-                      return;
-                  }
+                  if (action == null) return;
+
+                  boolean ok = Intent.ACTION_BOOT_COMPLETED.equals(action)
+                          || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+                          || "android.intent.action.QUICKBOOT_POWERON".equals(action)
+                          || "com.htc.intent.action.QUICKBOOT_POWERON".equals(action);
+                  if (!ok) return;
+
                   try {
                       Intent svc = new Intent(context, PlaybackForegroundService.class);
                       svc.putExtra("from_boot", true);
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                           try {
                               context.startForegroundService(svc);
-                          } catch (Exception ignored) {
+                          } catch (Exception e) {
                               context.startService(svc);
                           }
                       } else {
@@ -137,6 +186,7 @@ jobs:
           cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/PlaybackForegroundService.java
           package com.xintingli.repeater;
 
+          import android.app.AlarmManager;
           import android.app.Notification;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
@@ -144,6 +194,7 @@ jobs:
           import android.app.Service;
           import android.content.Context;
           import android.content.Intent;
+          import android.content.SharedPreferences;
           import android.content.pm.ServiceInfo;
           import android.os.Binder;
           import android.os.Build;
@@ -159,13 +210,15 @@ jobs:
           import androidx.media.app.NotificationCompat.MediaStyle;
 
           public class PlaybackForegroundService extends Service {
-              public static final String CHANNEL_ID = "xintingli_silent_keepalive";
+              public static final String CHANNEL_ID = "xintingli_media_keepalive";
               public static final int NOTIF_ID = 1001;
-              private static final long WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L;
-              private final IBinder binder = new LocalBinder();
+              private static final String PREF = "xintingli_playback_pref";
+              private static final long WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L;
 
+              private final IBinder binder = new LocalBinder();
               private MediaSessionCompat mediaSession;
               private PowerManager.WakeLock wakeLock;
+
               private boolean currentPlaying = false;
               private String currentTitle = "听力复读机";
               private String currentArtist = "";
@@ -189,8 +242,11 @@ jobs:
                       } else {
                           startForeground(NOTIF_ID, n);
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception ignored) {
+                      try { startForeground(NOTIF_ID, n); } catch (Exception ignored2) {}
+                  }
                   initMediaSession();
+                  restoreLastState();
               }
 
               private void initWakeLock() {
@@ -207,9 +263,10 @@ jobs:
                   if (wakeLock == null) return;
                   try {
                       if (playing) {
-                          if (!wakeLock.isHeld()) {
-                              wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+                          if (wakeLock.isHeld()) {
+                              try { wakeLock.release(); } catch (Exception ignored) {}
                           }
+                          wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
                       } else if (wakeLock.isHeld()) {
                           wakeLock.release();
                       }
@@ -224,30 +281,11 @@ jobs:
                                       | MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
                       );
                       mediaSession.setCallback(new MediaSessionCompat.Callback() {
-                          @Override
-                          public void onPlay() {
-                              MainActivity.dispatchKeyFromService("MediaPlay");
-                          }
-
-                          @Override
-                          public void onPause() {
-                              MainActivity.dispatchKeyFromService("MediaPause");
-                          }
-
-                          @Override
-                          public void onStop() {
-                              MainActivity.dispatchKeyFromService("MediaPause");
-                          }
-
-                          @Override
-                          public void onSkipToPrevious() {
-                              MainActivity.dispatchKeyFromService("MediaTrackPrevious");
-                          }
-
-                          @Override
-                          public void onSkipToNext() {
-                              MainActivity.dispatchKeyFromService("MediaTrackNext");
-                          }
+                          @Override public void onPlay()  { MainActivity.dispatchKeyFromService("MediaPlay"); }
+                          @Override public void onPause() { MainActivity.dispatchKeyFromService("MediaPause"); }
+                          @Override public void onStop()  { MainActivity.dispatchKeyFromService("MediaPause"); }
+                          @Override public void onSkipToPrevious() { MainActivity.dispatchKeyFromService("MediaTrackPrevious"); }
+                          @Override public void onSkipToNext()     { MainActivity.dispatchKeyFromService("MediaTrackNext"); }
 
                           @Override
                           public boolean onMediaButtonEvent(Intent mediaButtonEvent) {
@@ -297,6 +335,7 @@ jobs:
                           );
                           ch.setShowBadge(false);
                           ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                          ch.setSound(null, null);
                           NotificationManager nm = getSystemService(NotificationManager.class);
                           if (nm != null) nm.createNotificationChannel(ch);
                       } catch (Exception ignored) {}
@@ -326,12 +365,13 @@ jobs:
               private Notification buildNotification(boolean playing, String title, String text) {
                   NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
                           .setContentTitle(title != null && !title.isEmpty() ? title : "听力复读机")
-                          .setContentText((playing ? "播放中·" : "已暂停·") + (text != null ? text : ""))
+                          .setContentText((playing ? "播放中 · " : "已暂停 · ") + (text != null ? text : ""))
                           .setSmallIcon(android.R.drawable.ic_media_play)
                           .setContentIntent(contentIntent())
                           .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                           .setPriority(NotificationCompat.PRIORITY_LOW)
                           .setOngoing(true)
+                          .setOnlyAlertOnce(true)
                           .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
                           .addAction(android.R.drawable.ic_media_previous, "上句", actionIntent("MediaTrackPrevious", 1002))
                           .addAction(
@@ -350,6 +390,7 @@ jobs:
               }
 
               public void attachActivity(MainActivity activity) {
+                  // reserved
               }
 
               public void updateState(boolean playing, String title, String artist) {
@@ -358,19 +399,17 @@ jobs:
                   boolean stateChanged = (playing != currentPlaying)
                           || !nextTitle.equals(currentTitle)
                           || !nextArtist.equals(currentArtist);
-                  if (!stateChanged) {
-                      return;
-                  }
+                  if (!stateChanged) return;
+
                   long now = SystemClock.uptimeMillis();
-                  if ((now - lastNotifyTs) < 1200L) {
-                      return;
-                  }
+                  if ((now - lastNotifyTs) < 800L) return;
 
                   currentPlaying = playing;
                   currentTitle = nextTitle;
                   currentArtist = nextArtist;
                   lastNotifyTs = now;
                   syncWakeLock(playing);
+                  persistState();
 
                   if (mediaSession != null) {
                       try {
@@ -391,10 +430,56 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
+              private void persistState() {
+                  try {
+                      SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+                      sp.edit()
+                              .putBoolean("playing", currentPlaying)
+                              .putString("title", currentTitle)
+                              .putString("artist", currentArtist)
+                              .putLong("ts", System.currentTimeMillis())
+                              .apply();
+                  } catch (Exception ignored) {}
+              }
+
+              private void restoreLastState() {
+                  try {
+                      SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+                      boolean wasPlaying = sp.getBoolean("playing", false);
+                      String title = sp.getString("title", "听力复读机");
+                      String artist = sp.getString("artist", "");
+                      if (wasPlaying) {
+                          currentPlaying = true;
+                          currentTitle = title;
+                          currentArtist = artist;
+                          syncWakeLock(true);
+                          updatePlaybackState(true);
+                          try {
+                              Notification n = buildNotification(true, title, artist);
+                              NotificationManager nm = getSystemService(NotificationManager.class);
+                              if (nm != null) nm.notify(NOTIF_ID, n);
+                          } catch (Exception ignored) {}
+                      }
+                  } catch (Exception ignored) {}
+              }
+
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
-                  if (intent != null && intent.hasExtra("key_code")) {
-                      MainActivity.dispatchKeyFromService(intent.getStringExtra("key_code"));
+                  if (intent != null) {
+                      if (intent.hasExtra("key_code")) {
+                          MainActivity.dispatchKeyFromService(intent.getStringExtra("key_code"));
+                      }
+                      if (intent.getBooleanExtra("from_boot", false)
+                              || intent.getBooleanExtra("from_restart", false)) {
+                          try {
+                              Notification n = buildNotification(currentPlaying, currentTitle, currentArtist);
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                  startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                              } else {
+                                  startForeground(NOTIF_ID, n);
+                              }
+                          } catch (Exception ignored) {}
+                      }
                   }
                   return START_STICKY;
               }
@@ -402,8 +487,13 @@ jobs:
               @Override
               public void onTaskRemoved(Intent rootIntent) {
                   super.onTaskRemoved(rootIntent);
+                  scheduleRestart(1500L);
+              }
+
+              private void scheduleRestart(long delayMs) {
                   try {
                       Intent restart = new Intent(getApplicationContext(), PlaybackForegroundService.class);
+                      restart.putExtra("from_restart", true);
                       PendingIntent pi = PendingIntent.getService(
                               getApplicationContext(),
                               1098,
@@ -412,9 +502,21 @@ jobs:
                                       ? PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE
                                       : PendingIntent.FLAG_ONE_SHOT
                       );
-                      android.app.AlarmManager am = (android.app.AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                      AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
                       if (am != null) {
-                          am.set(android.app.AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 1500L, pi);
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                              am.setExactAndAllowWhileIdle(
+                                      AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                                      SystemClock.elapsedRealtime() + delayMs,
+                                      pi
+                              );
+                          } else {
+                              am.set(
+                                      AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                                      SystemClock.elapsedRealtime() + delayMs,
+                                      pi
+                              );
+                          }
                       }
                   } catch (Exception ignored) {}
               }
@@ -434,6 +536,7 @@ jobs:
                       } catch (Exception ignored) {}
                       mediaSession = null;
                   }
+                  scheduleRestart(2000L);
                   super.onDestroy();
               }
           }
@@ -448,12 +551,15 @@ jobs:
           import android.content.Intent;
           import android.content.ServiceConnection;
           import android.content.pm.PackageManager;
+          import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.IBinder;
           import android.os.Looper;
+          import android.os.PowerManager;
           import android.os.SystemClock;
+          import android.provider.Settings;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
@@ -495,6 +601,7 @@ jobs:
               private String lastBridgeArtist = "";
               private String queuedKeyForWeb = null;
               private boolean keyFlushScheduled = false;
+              private boolean batteryOptRequested = false;
               private ActivityResultLauncher<String> notifPermissionLauncher;
 
               private final ServiceConnection serviceConn = new ServiceConnection() {
@@ -540,6 +647,20 @@ jobs:
                           }
                       } catch (Exception ignored) {}
                   }
+              }
+
+              private void requestIgnoreBatteryOptimizations() {
+                  if (batteryOptRequested) return;
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+                  try {
+                      PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                      if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                          batteryOptRequested = true;
+                          Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                          i.setData(Uri.parse("package:" + getPackageName()));
+                          startActivity(i);
+                      }
+                  } catch (Exception ignored) {}
               }
 
               @Override
@@ -704,16 +825,20 @@ jobs:
                       boolean changed = (playing != activity.lastBridgePlaying)
                               || !safeTitle.equals(activity.lastBridgeTitle)
                               || !safeArtist.equals(activity.lastBridgeArtist);
-                      if (!changed) {
-                          return;
-                      }
+                      if (!changed) return;
+
                       activity.lastBridgePlaying = playing;
                       activity.lastBridgeTitle = safeTitle;
                       activity.lastBridgeArtist = safeArtist;
 
                       activity.mainHandler.post(() -> {
+                          if (playing) {
+                              activity.requestIgnoreBatteryOptimizations();
+                          }
                           if (activity.bound && activity.mediaService != null) {
                               activity.mediaService.updateState(playing, safeTitle, safeArtist);
+                          } else {
+                              activity.ensureServiceBoundOnce();
                           }
                       });
                   }
