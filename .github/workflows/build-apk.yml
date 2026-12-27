@@ -55,7 +55,7 @@ jobs:
             fi
           fi
 
-      - name: Configure Gradle & App Name
+      - name: Configure Gradle, Manifest & App Name
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
           BUILD_GRADLE="android/app/build.gradle"
@@ -67,6 +67,42 @@ jobs:
           STRINGS_XML="android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
             sed -i 's|<string name="app_name">.*</string>|<string name="app_name">听力复读机</string>|g' "$STRINGS_XML"
+          fi
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          xml = p.read_text(encoding="utf-8")
+          if "android.permission.POST_NOTIFICATIONS" not in xml:
+              xml = xml.replace(
+                  "<application",
+                  '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application',
+                  1
+              )
+          if "android.permission.WAKE_LOCK" not in xml:
+              xml = xml.replace(
+                  "<application",
+                  '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <application',
+                  1
+              )
+          if "PlaybackForegroundService" not in xml:
+              svc = """        <service
+            android:name=".PlaybackForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <receiver
+            android:name="androidx.media.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+    </application>"""
+              xml = xml.replace("</application>", svc, 1)
+          p.write_text(xml, encoding="utf-8")
+          PY
           fi
           cat <<'EOF' > android/build-repos.gradle
           allprojects {
@@ -107,8 +143,12 @@ jobs:
           import android.app.PendingIntent;
           import android.app.Service;
           import android.content.ComponentName;
+          import android.content.Context;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
+          import android.media.AudioAttributes;
+          import android.media.AudioFocusRequest;
+          import android.media.AudioManager;
           import android.os.Binder;
           import android.os.Build;
           import android.os.IBinder;
@@ -127,6 +167,8 @@ jobs:
               private final IBinder binder = new LocalBinder();
 
               private MediaSessionCompat mediaSession;
+              private AudioManager audioManager;
+              private AudioFocusRequest audioFocusRequest;
               private boolean currentPlaying = false;
               private String currentTitle = "听力复读机";
               private String currentArtist = "";
@@ -140,6 +182,7 @@ jobs:
               @Override
               public void onCreate() {
                   super.onCreate();
+                  audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
                   createChannel();
                   initMediaSession();
                   Notification n = buildNotification(false, currentTitle, currentArtist);
@@ -150,16 +193,39 @@ jobs:
                   }
               }
 
+              private void requestAudioFocusIfNeeded() {
+                  if (audioManager == null) return;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      if (audioFocusRequest == null) {
+                          AudioAttributes attrs = new AudioAttributes.Builder()
+                                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                                  .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                  .build();
+                          audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                                  .setAudioAttributes(attrs)
+                                  .setAcceptsDelayedFocusGain(true)
+                                  .setOnAudioFocusChangeListener(focusChange -> {
+                                      if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                                          MainActivity.dispatchKeyFromService("MediaPause");
+                                      }
+                                  })
+                                  .build();
+                      }
+                      audioManager.requestAudioFocus(audioFocusRequest);
+                  } else {
+                      audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+                  }
+              }
+
               private void initMediaSession() {
                   ComponentName mbr = new ComponentName(this, MediaButtonReceiver.class);
-                  PendingIntent mbrIntent = PendingIntent.getBroadcast(
-                          this,
-                          0,
-                          new Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(mbr),
-                          Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                                  ? PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
-                                  : PendingIntent.FLAG_UPDATE_CURRENT
-                  );
+                  Intent mediaButtonIntent = new Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(mbr);
+                  int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                      piFlags |= PendingIntent.FLAG_IMMUTABLE;
+                  }
+                  PendingIntent mbrIntent = PendingIntent.getBroadcast(this, 0, mediaButtonIntent, piFlags);
+
                   mediaSession = new MediaSessionCompat(this, "XintingliMediaSession", mbr, mbrIntent);
                   mediaSession.setFlags(
                           MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS
@@ -168,6 +234,7 @@ jobs:
                   mediaSession.setCallback(new MediaSessionCompat.Callback() {
                       @Override
                       public void onPlay() {
+                          requestAudioFocusIfNeeded();
                           MainActivity.dispatchKeyFromService("MediaPlay");
                       }
 
@@ -294,6 +361,10 @@ jobs:
                   currentTitle = title != null && !title.isEmpty() ? title : "听力复读机";
                   currentArtist = artist != null ? artist : "";
 
+                  if (playing) {
+                      requestAudioFocusIfNeeded();
+                  }
+
                   if (mediaSession != null) {
                       MediaMetadataCompat meta = new MediaMetadataCompat.Builder()
                               .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
@@ -304,9 +375,11 @@ jobs:
                       updatePlaybackState(playing);
                   }
 
-                  Notification n = buildNotification(playing, currentTitle, currentArtist);
-                  NotificationManager nm = getSystemService(NotificationManager.class);
-                  if (nm != null) nm.notify(NOTIF_ID, n);
+                  try {
+                      Notification n = buildNotification(playing, currentTitle, currentArtist);
+                      NotificationManager nm = getSystemService(NotificationManager.class);
+                      if (nm != null) nm.notify(NOTIF_ID, n);
+                  } catch (Exception ignored) {}
               }
 
               @Override
@@ -334,6 +407,9 @@ jobs:
                       mediaSession.release();
                       mediaSession = null;
                   }
+                  if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                      audioManager.abandonAudioFocusRequest(audioFocusRequest);
+                  }
                   super.onDestroy();
               }
           }
@@ -342,10 +418,12 @@ jobs:
           cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/MainActivity.java
           package com.xintingli.repeater;
 
+          import android.Manifest;
           import android.content.ComponentName;
           import android.content.Context;
           import android.content.Intent;
           import android.content.ServiceConnection;
+          import android.content.pm.PackageManager;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
@@ -355,6 +433,10 @@ jobs:
           import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
+
+          import androidx.activity.result.ActivityResultLauncher;
+          import androidx.activity.result.contract.ActivityResultContracts;
+          import androidx.core.content.ContextCompat;
 
           import com.getcapacitor.BridgeActivity;
 
@@ -382,6 +464,7 @@ jobs:
               private PlaybackForegroundService mediaService;
               private boolean bound = false;
               private boolean bridgeRegistered = false;
+              private ActivityResultLauncher<String> notifPermissionLauncher;
 
               private final ServiceConnection serviceConn = new ServiceConnection() {
                   @Override
@@ -402,9 +485,23 @@ jobs:
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   activeInstance = new WeakReference<>(this);
+                  notifPermissionLauncher = registerForActivityResult(
+                          new ActivityResultContracts.RequestPermission(),
+                          granted -> {}
+                  );
                   super.onCreate(savedInstanceState);
+                  requestPostNotificationsIfNeeded();
                   registerNativeBridgeNow();
                   startAndBindService();
+              }
+
+              private void requestPostNotificationsIfNeeded() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                              != PackageManager.PERMISSION_GRANTED && notifPermissionLauncher != null) {
+                          notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+                      }
+                  }
               }
 
               @Override
