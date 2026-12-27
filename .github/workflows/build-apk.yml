@@ -59,10 +59,8 @@ jobs:
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
           BUILD_GRADLE="android/app/build.gradle"
-          if [ -f "$BUILD_GRADLE" ]; then
-            if ! grep -q "androidx.media:media" "$BUILD_GRADLE"; then
-              sed -i 's/dependencies {/dependencies {\n    implementation "androidx.media:media:1.7.0"/' "$BUILD_GRADLE"
-            fi
+          if [ -f "$BUILD_GRADLE" ] && ! grep -q "androidx.media:media" "$BUILD_GRADLE"; then
+            sed -i 's/dependencies {/dependencies {\n    implementation "androidx.media:media:1.7.0"/' "$BUILD_GRADLE"
           fi
           STRINGS_XML="android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
@@ -70,39 +68,7 @@ jobs:
           fi
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
-            python3 - <<'PY'
-          from pathlib import Path
-          p = Path("android/app/src/main/AndroidManifest.xml")
-          xml = p.read_text(encoding="utf-8")
-          if "android.permission.POST_NOTIFICATIONS" not in xml:
-              xml = xml.replace(
-                  "<application",
-                  '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application',
-                  1
-              )
-          if "android.permission.WAKE_LOCK" not in xml:
-              xml = xml.replace(
-                  "<application",
-                  '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <application',
-                  1
-              )
-          if "PlaybackForegroundService" not in xml:
-              svc = """        <service
-            android:name=".PlaybackForegroundService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
-        <receiver
-            android:name="androidx.media.session.MediaButtonReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MEDIA_BUTTON" />
-            </intent-filter>
-        </receiver>
-    </application>"""
-              xml = xml.replace("</application>", svc, 1)
-          p.write_text(xml, encoding="utf-8")
-          PY
+            python3 -c 'from pathlib import Path; p=Path("android/app/src/main/AndroidManifest.xml"); xml=p.read_text(encoding="utf-8"); xml=xml.replace("<application","    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />\n    <application",1) if "android.permission.POST_NOTIFICATIONS" not in xml else xml; xml=xml.replace("<application","    <uses-permission android:name=\"android.permission.WAKE_LOCK\" />\n    <application",1) if "android.permission.WAKE_LOCK" not in xml else xml; svc="        <service android:name=\".PlaybackForegroundService\" android:enabled=\"true\" android:exported=\"false\" android:foregroundServiceType=\"mediaPlayback\" />\n        <receiver android:name=\"androidx.media.session.MediaButtonReceiver\" android:exported=\"true\"><intent-filter><action android:name=\"android.intent.action.MEDIA_BUTTON\" /></intent-filter></receiver>\n    </application>"; xml=xml.replace("</application>",svc,1) if "PlaybackForegroundService" not in xml else xml; p.write_text(xml,encoding="utf-8")'
           fi
           cat <<'EOF' > android/build-repos.gradle
           allprojects {
