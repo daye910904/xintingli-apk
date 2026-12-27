@@ -117,6 +117,7 @@ jobs:
           import android.os.Binder;
           import android.os.Build;
           import android.os.IBinder;
+          import android.os.SystemClock;
           import android.support.v4.media.MediaMetadataCompat;
           import android.support.v4.media.session.MediaSessionCompat;
           import android.support.v4.media.session.PlaybackStateCompat;
@@ -133,9 +134,11 @@ jobs:
               private MediaSessionCompat mediaSession;
               private AudioManager audioManager;
               private AudioFocusRequest audioFocusRequest;
+              private boolean hasAudioFocus = false;
               private boolean currentPlaying = false;
               private String currentTitle = "听力复读机";
               private String currentArtist = "";
+              private long lastNotifyTs = 0L;
 
               public class LocalBinder extends Binder {
                   public PlaybackForegroundService getService() {
@@ -159,8 +162,9 @@ jobs:
                   initMediaSession();
               }
 
-              private void requestAudioFocusIfNeeded() {
+              private void requestAudioFocusIfNeeded(boolean force) {
                   if (audioManager == null) return;
+                  if (hasAudioFocus && !force) return;
                   try {
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                           if (audioFocusRequest == null) {
@@ -173,14 +177,19 @@ jobs:
                                       .setAcceptsDelayedFocusGain(true)
                                       .setOnAudioFocusChangeListener(focusChange -> {
                                           if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                                              hasAudioFocus = false;
                                               MainActivity.dispatchKeyFromService("MediaPause");
+                                          } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+                                              hasAudioFocus = true;
                                           }
                                       })
                                       .build();
                           }
-                          audioManager.requestAudioFocus(audioFocusRequest);
+                          int res = audioManager.requestAudioFocus(audioFocusRequest);
+                          hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
                       } else {
-                          audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+                          int res = audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+                          hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
                       }
                   } catch (Exception ignored) {}
               }
@@ -195,7 +204,7 @@ jobs:
                       mediaSession.setCallback(new MediaSessionCompat.Callback() {
                           @Override
                           public void onPlay() {
-                              requestAudioFocusIfNeeded();
+                              requestAudioFocusIfNeeded(false);
                               MainActivity.dispatchKeyFromService("MediaPlay");
                           }
 
@@ -323,12 +332,26 @@ jobs:
               }
 
               public void updateState(boolean playing, String title, String artist) {
+                  String nextTitle = (title != null && !title.isEmpty()) ? title : "听力复读机";
+                  String nextArtist = artist != null ? artist : "";
+                  boolean stateChanged = (playing != currentPlaying)
+                          || !nextTitle.equals(currentTitle)
+                          || !nextArtist.equals(currentArtist);
+                  long now = SystemClock.uptimeMillis();
+                  if (!stateChanged && (now - lastNotifyTs) < 2500L) {
+                      return;
+                  }
+                  if (stateChanged && (now - lastNotifyTs) < 350L) {
+                      return;
+                  }
+
                   currentPlaying = playing;
-                  currentTitle = title != null && !title.isEmpty() ? title : "听力复读机";
-                  currentArtist = artist != null ? artist : "";
+                  currentTitle = nextTitle;
+                  currentArtist = nextArtist;
+                  lastNotifyTs = now;
 
                   if (playing) {
-                      requestAudioFocusIfNeeded();
+                      requestAudioFocusIfNeeded(false);
                   }
 
                   if (mediaSession != null) {
@@ -375,6 +398,7 @@ jobs:
                   if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
                       try { audioManager.abandonAudioFocusRequest(audioFocusRequest); } catch (Exception ignored) {}
                   }
+                  hasAudioFocus = false;
                   super.onDestroy();
               }
           }
@@ -394,6 +418,7 @@ jobs:
           import android.os.Handler;
           import android.os.IBinder;
           import android.os.Looper;
+          import android.os.SystemClock;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
@@ -428,7 +453,13 @@ jobs:
 
               private PlaybackForegroundService mediaService;
               private boolean bound = false;
+              private boolean binding = false;
               private boolean bridgeRegistered = false;
+              private long lastServiceStartTs = 0L;
+              private boolean lastBridgePlaying = false;
+              private String lastBridgeTitle = "";
+              private String lastBridgeArtist = "";
+              private long lastBridgePushTs = 0L;
               private ActivityResultLauncher<String> notifPermissionLauncher;
 
               private final ServiceConnection serviceConn = new ServiceConnection() {
@@ -437,12 +468,17 @@ jobs:
                       PlaybackForegroundService.LocalBinder b = (PlaybackForegroundService.LocalBinder) binder;
                       mediaService = b.getService();
                       bound = true;
+                      binding = false;
                       mediaService.attachActivity(MainActivity.this);
+                      if (!lastBridgeTitle.isEmpty() || lastBridgePlaying) {
+                          mediaService.updateState(lastBridgePlaying, lastBridgeTitle, lastBridgeArtist);
+                      }
                   }
 
                   @Override
                   public void onServiceDisconnected(ComponentName name) {
                       bound = false;
+                      binding = false;
                       mediaService = null;
                   }
               };
@@ -457,7 +493,7 @@ jobs:
                   super.onCreate(savedInstanceState);
                   requestPostNotificationsIfNeeded();
                   registerNativeBridgeNow();
-                  mainHandler.postDelayed(this::startAndBindService, 300);
+                  mainHandler.postDelayed(this::ensureServiceBoundLight, 500);
               }
 
               private void requestPostNotificationsIfNeeded() {
@@ -476,7 +512,7 @@ jobs:
                   super.onResume();
                   activeInstance = new WeakReference<>(this);
                   registerNativeBridgeNow();
-                  startAndBindService();
+                  ensureServiceBoundLight();
               }
 
               @Override
@@ -505,25 +541,32 @@ jobs:
                   } else {
                       mainHandler.post(attach);
                   }
-                  mainHandler.postDelayed(attach, 350);
               }
 
-              private void startAndBindService() {
+              private void ensureServiceBoundLight() {
                   try {
                       Intent intent = new Intent(this, PlaybackForegroundService.class);
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                          try {
-                              startForegroundService(intent);
-                          } catch (Exception ignored) {
+                      long now = SystemClock.uptimeMillis();
+                      if (!bound && (now - lastServiceStartTs) > 4000L) {
+                          lastServiceStartTs = now;
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                              try {
+                                  startForegroundService(intent);
+                              } catch (Exception ignored) {
+                                  startService(intent);
+                              }
+                          } else {
                               startService(intent);
                           }
-                      } else {
-                          startService(intent);
                       }
-                      if (!bound) {
-                          bindService(intent, serviceConn, Context.BIND_AUTO_CREATE);
+                      if (!bound && !binding) {
+                          binding = true;
+                          boolean ok = bindService(intent, serviceConn, Context.BIND_AUTO_CREATE);
+                          if (!ok) binding = false;
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception ignored) {
+                      binding = false;
+                  }
               }
 
               public static void dispatchKeyFromService(String code) {
@@ -536,7 +579,7 @@ jobs:
               }
 
               private void sendKeyToWeb(String code) {
-                  long now = android.os.SystemClock.uptimeMillis();
+                  long now = SystemClock.uptimeMillis();
                   Long prev = lastKeyTs.get(code);
                   if (prev != null && (now - prev) < SAME_KEY_DEDUP_MS) return;
                   lastKeyTs.put(code, now);
@@ -598,6 +641,7 @@ jobs:
                       try { unbindService(serviceConn); } catch (Exception ignored) {}
                       bound = false;
                   }
+                  binding = false;
                   super.onDestroy();
               }
 
@@ -607,10 +651,25 @@ jobs:
 
                   @JavascriptInterface
                   public void setPlaybackState(boolean playing, String title, String artist) {
+                      String safeTitle = title != null ? title : "";
+                      String safeArtist = artist != null ? artist : "";
+                      long now = SystemClock.uptimeMillis();
+                      boolean changed = (playing != activity.lastBridgePlaying)
+                              || !safeTitle.equals(activity.lastBridgeTitle)
+                              || !safeArtist.equals(activity.lastBridgeArtist);
+                      if (!changed && (now - activity.lastBridgePushTs) < 2500L) {
+                          return;
+                      }
+                      activity.lastBridgePlaying = playing;
+                      activity.lastBridgeTitle = safeTitle;
+                      activity.lastBridgeArtist = safeArtist;
+                      activity.lastBridgePushTs = now;
+
                       activity.mainHandler.post(() -> {
-                          activity.startAndBindService();
                           if (activity.bound && activity.mediaService != null) {
-                              activity.mediaService.updateState(playing, title, artist);
+                              activity.mediaService.updateState(playing, safeTitle, safeArtist);
+                          } else {
+                              activity.ensureServiceBoundLight();
                           }
                       });
                   }
