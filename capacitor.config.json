@@ -1,5 +1,8 @@
 {
   "appId": "com.xintingli.repeater",
   "appName": "听力复读机",
-  "webDir": "www"
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http"
+  }
 }
