@@ -59,8 +59,10 @@ jobs:
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
           BUILD_GRADLE="android/app/build.gradle"
-          if [ -f "$BUILD_GRADLE" ] && ! grep -q "androidx.documentfile:documentfile" "$BUILD_GRADLE"; then
-            sed -i 's/dependencies {/dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"/' "$BUILD_GRADLE"
+          if [ -f "$BUILD_GRADLE" ]; then
+            if ! grep -q "androidx.media:media" "$BUILD_GRADLE"; then
+              sed -i 's/dependencies {/dependencies {\n    implementation "androidx.media:media:1.7.0"/' "$BUILD_GRADLE"
+            fi
           fi
           STRINGS_XML="android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
@@ -94,6 +96,7 @@ jobs:
       - name: Write Native Bridge Sources
         run: |
           mkdir -p android/app/src/main/java/com/xintingli/repeater
+          rm -f android/app/src/main/java/com/xintingli/repeater/FolderPickerPlugin.java
 
           cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/PlaybackForegroundService.java
           package com.xintingli.repeater;
@@ -101,19 +104,30 @@ jobs:
           import android.app.Notification;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
+          import android.app.PendingIntent;
           import android.app.Service;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
           import android.os.Binder;
           import android.os.Build;
           import android.os.IBinder;
+          import android.support.v4.media.MediaMetadataCompat;
+          import android.support.v4.media.session.MediaSessionCompat;
+          import android.support.v4.media.session.PlaybackStateCompat;
+          import android.view.KeyEvent;
 
           import androidx.core.app.NotificationCompat;
+          import androidx.media.app.NotificationCompat.MediaStyle;
 
           public class PlaybackForegroundService extends Service {
               public static final String CHANNEL_ID = "xintingli_silent_keepalive";
               public static final int NOTIF_ID = 1001;
               private final IBinder binder = new LocalBinder();
+
+              private MediaSessionCompat mediaSession;
+              private boolean currentPlaying = false;
+              private String currentTitle = "听力复读机";
+              private String currentArtist = "";
 
               public class LocalBinder extends Binder {
                   public PlaybackForegroundService getService() {
@@ -125,7 +139,8 @@ jobs:
               public void onCreate() {
                   super.onCreate();
                   createChannel();
-                  Notification n = buildNotification("听力复读机", "后台保活中");
+                  initMediaSession();
+                  Notification n = buildNotification(false, currentTitle, currentArtist);
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                       startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
                   } else {
@@ -133,12 +148,79 @@ jobs:
                   }
               }
 
+              private void initMediaSession() {
+                  mediaSession = new MediaSessionCompat(this, "XintingliMediaSession");
+                  mediaSession.setFlags(
+                          MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS
+                                  | MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+                  );
+                  mediaSession.setCallback(new MediaSessionCompat.Callback() {
+                      @Override
+                      public void onPlay() {
+                          MainActivity.dispatchKeyFromService("MediaPlay");
+                      }
+
+                      @Override
+                      public void onPause() {
+                          MainActivity.dispatchKeyFromService("MediaPause");
+                      }
+
+                      @Override
+                      public void onStop() {
+                          MainActivity.dispatchKeyFromService("MediaPause");
+                      }
+
+                      @Override
+                      public void onSkipToPrevious() {
+                          MainActivity.dispatchKeyFromService("MediaTrackPrevious");
+                      }
+
+                      @Override
+                      public void onSkipToNext() {
+                          MainActivity.dispatchKeyFromService("MediaTrackNext");
+                      }
+
+                      @Override
+                      public boolean onMediaButtonEvent(Intent mediaButtonEvent) {
+                          if (mediaButtonEvent != null && Intent.ACTION_MEDIA_BUTTON.equals(mediaButtonEvent.getAction())) {
+                              KeyEvent ke = mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                              if (ke != null && ke.getAction() == KeyEvent.ACTION_DOWN) {
+                                  String code = MainActivity.mapMediaKeyCode(ke.getKeyCode());
+                                  if (code != null) {
+                                      MainActivity.dispatchKeyFromService(code);
+                                      return true;
+                                  }
+                              }
+                          }
+                          return super.onMediaButtonEvent(mediaButtonEvent);
+                      }
+                  });
+                  updatePlaybackState(false);
+                  mediaSession.setActive(true);
+              }
+
+              private void updatePlaybackState(boolean playing) {
+                  if (mediaSession == null) return;
+                  long actions = PlaybackStateCompat.ACTION_PLAY
+                          | PlaybackStateCompat.ACTION_PAUSE
+                          | PlaybackStateCompat.ACTION_PLAY_PAUSE
+                          | PlaybackStateCompat.ACTION_STOP
+                          | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+                          | PlaybackStateCompat.ACTION_SKIP_TO_NEXT;
+                  int state = playing ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+                  PlaybackStateCompat pb = new PlaybackStateCompat.Builder()
+                          .setActions(actions)
+                          .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, playing ? 1.0f : 0.0f)
+                          .build();
+                  mediaSession.setPlaybackState(pb);
+              }
+
               private void createChannel() {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       NotificationChannel ch = new NotificationChannel(
                               CHANNEL_ID,
-                              "后台保活",
-                              NotificationManager.IMPORTANCE_MIN
+                              "后台播放与遥控",
+                              NotificationManager.IMPORTANCE_LOW
                       );
                       ch.setShowBadge(false);
                       NotificationManager nm = getSystemService(NotificationManager.class);
@@ -146,24 +228,70 @@ jobs:
                   }
               }
 
-              private Notification buildNotification(String title, String text) {
-                  return new NotificationCompat.Builder(this, CHANNEL_ID)
-                          .setContentTitle(title)
-                          .setContentText(text)
+              private PendingIntent actionIntent(String keyCode, int reqCode) {
+                  Intent i = new Intent(this, PlaybackForegroundService.class);
+                  i.putExtra("key_code", keyCode);
+                  int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                      flags |= PendingIntent.FLAG_IMMUTABLE;
+                  }
+                  return PendingIntent.getService(this, reqCode, i, flags);
+              }
+
+              private PendingIntent contentIntent() {
+                  Intent i = new Intent(this, MainActivity.class);
+                  i.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                      flags |= PendingIntent.FLAG_IMMUTABLE;
+                  }
+                  return PendingIntent.getActivity(this, 1099, i, flags);
+              }
+
+              private Notification buildNotification(boolean playing, String title, String text) {
+                  NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
+                          .setContentTitle(title != null && !title.isEmpty() ? title : "听力复读机")
+                          .setContentText((playing ? "播放中·" : "已暂停·") + (text != null ? text : ""))
                           .setSmallIcon(android.R.drawable.ic_media_play)
-                          .setPriority(NotificationCompat.PRIORITY_MIN)
+                          .setContentIntent(contentIntent())
+                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                          .setPriority(NotificationCompat.PRIORITY_LOW)
                           .setOngoing(true)
-                          .build();
+                          .addAction(android.R.drawable.ic_media_previous, "上句", actionIntent("MediaTrackPrevious", 1002))
+                          .addAction(
+                                  playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                                  playing ? "暂停" : "播放",
+                                  actionIntent("MediaPlayPause", 1003)
+                          )
+                          .addAction(android.R.drawable.ic_media_next, "下句", actionIntent("MediaTrackNext", 1004));
+
+                  if (mediaSession != null) {
+                      builder.setStyle(new MediaStyle()
+                              .setMediaSession(mediaSession.getSessionToken())
+                              .setShowActionsInCompactView(0, 1, 2));
+                  }
+                  return builder.build();
               }
 
               public void attachActivity(MainActivity activity) {
               }
 
               public void updateState(boolean playing, String title, String artist) {
-                  Notification n = buildNotification(
-                          title != null && !title.isEmpty() ? title : "听力复读机",
-                          (playing ? "播放中·" : "已暂停·") + (artist != null ? artist : "")
-                  );
+                  currentPlaying = playing;
+                  currentTitle = title != null && !title.isEmpty() ? title : "听力复读机";
+                  currentArtist = artist != null ? artist : "";
+
+                  if (mediaSession != null) {
+                      MediaMetadataCompat meta = new MediaMetadataCompat.Builder()
+                              .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
+                              .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentArtist)
+                              .build();
+                      mediaSession.setMetadata(meta);
+                      mediaSession.setActive(true);
+                      updatePlaybackState(playing);
+                  }
+
+                  Notification n = buildNotification(playing, currentTitle, currentArtist);
                   NotificationManager nm = getSystemService(NotificationManager.class);
                   if (nm != null) nm.notify(NOTIF_ID, n);
               }
@@ -180,41 +308,15 @@ jobs:
               public IBinder onBind(Intent intent) {
                   return binder;
               }
-          }
-          EOF
 
-          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/FolderPickerPlugin.java
-          package com.xintingli.repeater;
-
-          import android.app.Activity;
-
-          import com.getcapacitor.Plugin;
-          import com.getcapacitor.PluginCall;
-          import com.getcapacitor.PluginMethod;
-          import com.getcapacitor.annotation.CapacitorPlugin;
-
-          @CapacitorPlugin(name = "FolderPicker")
-          public class FolderPickerPlugin extends Plugin {
-              @PluginMethod
-              public void pickFolder(PluginCall call) {
-                  Activity activity = getActivity();
-                  MainActivity target = MainActivity.getActiveInstance();
-                  if (target == null && activity instanceof MainActivity) {
-                      target = (MainActivity) activity;
+              @Override
+              public void onDestroy() {
+                  if (mediaSession != null) {
+                      mediaSession.setActive(false);
+                      mediaSession.release();
+                      mediaSession = null;
                   }
-                  if (target == null) {
-                      call.reject("当前Android Activity不可用");
-                      return;
-                  }
-                  final MainActivity host = target;
-                  host.runOnUiThread(() -> {
-                      try {
-                          host.openFolderPickerNative();
-                          call.resolve();
-                      } catch (Exception e) {
-                          call.reject("打开目录选择器失败:" + e.getMessage());
-                      }
-                  });
+                  super.onDestroy();
               }
           }
           EOF
@@ -226,61 +328,27 @@ jobs:
           import android.content.Context;
           import android.content.Intent;
           import android.content.ServiceConnection;
-          import android.content.SharedPreferences;
-          import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.IBinder;
           import android.os.Looper;
-          import android.util.Base64;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
-          import android.widget.Toast;
-
-          import androidx.activity.result.ActivityResultLauncher;
-          import androidx.activity.result.contract.ActivityResultContracts;
-          import androidx.documentfile.provider.DocumentFile;
 
           import com.getcapacitor.BridgeActivity;
 
-          import org.json.JSONArray;
           import org.json.JSONObject;
 
-          import java.io.BufferedInputStream;
-          import java.io.ByteArrayOutputStream;
-          import java.io.File;
-          import java.io.FileInputStream;
-          import java.io.FileOutputStream;
-          import java.io.InputStream;
-          import java.io.OutputStream;
-          import java.io.RandomAccessFile;
           import java.lang.ref.WeakReference;
-          import java.net.InetAddress;
-          import java.net.InetSocketAddress;
-          import java.net.ServerSocket;
-          import java.net.Socket;
-          import java.net.URLDecoder;
-          import java.nio.charset.StandardCharsets;
-          import java.security.MessageDigest;
           import java.util.ArrayList;
           import java.util.HashMap;
           import java.util.List;
-          import java.util.Locale;
           import java.util.Map;
-          import java.util.concurrent.ConcurrentHashMap;
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
 
           public class MainActivity extends BridgeActivity {
-              public static final int REQUEST_CODE_PICK_FOLDER = 9104;
-              private static final String PREFS_NAME = "xintingli_picker_state";
-              private static final String KEY_STATUS_MSG = "last_status_msg";
-              private static final String KEY_STATUS_LEVEL = "last_status_level";
-              private static final String KEY_PENDING_NAME = "pending_folder_name";
-              private static final String KEY_PENDING_JSON = "pending_folder_json";
               private static final long SAME_KEY_DEDUP_MS = 280L;
 
               private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
@@ -291,23 +359,11 @@ jobs:
               }
 
               private final Handler mainHandler = new Handler(Looper.getMainLooper());
-              private final ExecutorService ioPool = Executors.newCachedThreadPool();
               private final Map<String, Long> lastKeyTs = new HashMap<>();
-              private final ConcurrentHashMap<String, File> serveFiles = new ConcurrentHashMap<>();
 
               private PlaybackForegroundService mediaService;
               private boolean bound = false;
               private boolean bridgeRegistered = false;
-              private ServerSocket serverSocket;
-              private volatile boolean serverRunning = false;
-              private int localPort = 0;
-
-              private volatile String lastStatusMsg = "";
-              private volatile String lastStatusLevel = "";
-              private volatile String pendingFolderName = null;
-              private volatile String pendingFolderJson = null;
-
-              private ActivityResultLauncher<Intent> folderLauncher;
 
               private final ServiceConnection serviceConn = new ServiceConnection() {
                   @Override
@@ -328,14 +384,7 @@ jobs:
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   activeInstance = new WeakReference<>(this);
-                  folderLauncher = registerForActivityResult(
-                          new ActivityResultContracts.StartActivityForResult(),
-                          result -> handleFolderActivityResult(result.getResultCode(), result.getData())
-                  );
-                  registerPlugin(FolderPickerPlugin.class);
                   super.onCreate(savedInstanceState);
-                  restorePersistedState();
-                  startLocalFileServer();
                   registerNativeBridgeNow();
                   startAndBindService();
               }
@@ -344,109 +393,8 @@ jobs:
               public void onResume() {
                   super.onResume();
                   activeInstance = new WeakReference<>(this);
-                  restorePersistedState();
-                  startLocalFileServer();
                   registerNativeBridgeNow();
-                  if (!lastStatusMsg.isEmpty()) {
-                      mainHandler.postDelayed(() -> notifyWebStatus(lastStatusMsg, lastStatusLevel), 400);
-                  }
-                  mainHandler.postDelayed(this::flushPendingFolderToWeb, 550);
-              }
-
-              private SharedPreferences prefs() {
-                  return getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-              }
-
-              private void restorePersistedState() {
-                  SharedPreferences sp = prefs();
-                  String msg = sp.getString(KEY_STATUS_MSG, "");
-                  String lvl = sp.getString(KEY_STATUS_LEVEL, "");
-                  if (msg != null && !msg.isEmpty()) {
-                      lastStatusMsg = msg;
-                      lastStatusLevel = lvl != null ? lvl : "";
-                  }
-                  String name = sp.getString(KEY_PENDING_NAME, null);
-                  String json = sp.getString(KEY_PENDING_JSON, null);
-                  if (name != null && json != null) {
-                      pendingFolderName = name;
-                      pendingFolderJson = json;
-                  }
-              }
-
-              private void persistStatus(String msg, String level) {
-                  prefs().edit()
-                          .putString(KEY_STATUS_MSG, msg != null ? msg : "")
-                          .putString(KEY_STATUS_LEVEL, level != null ? level : "")
-                          .apply();
-              }
-
-              private void persistPendingFolder(String name, String json) {
-                  SharedPreferences.Editor ed = prefs().edit();
-                  if (name == null || json == null) {
-                      ed.remove(KEY_PENDING_NAME).remove(KEY_PENDING_JSON);
-                  } else {
-                      ed.putString(KEY_PENDING_NAME, name).putString(KEY_PENDING_JSON, json);
-                  }
-                  ed.apply();
-              }
-
-              @Override
-              @SuppressWarnings("deprecation")
-              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-                  super.onActivityResult(requestCode, resultCode, data);
-                  if (requestCode == REQUEST_CODE_PICK_FOLDER) {
-                      handleFolderActivityResult(resultCode, data);
-                  }
-              }
-
-              private void handleFolderActivityResult(int resultCode, Intent data) {
-                  if (resultCode == RESULT_OK && data != null) {
-                      Uri treeUri = data.getData();
-                      if (treeUri == null) {
-                          notifyWebStatus("未获取到目录URI", "err");
-                          return;
-                      }
-                      try {
-                          final int takeFlags = data.getFlags()
-                                  & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                          getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
-                      } catch (Exception ignored) {}
-                      notifyWebStatus("已授权目录，开始扫描...", "");
-                      handlePickedTreeUri(treeUri);
-                  } else {
-                      notifyWebStatus("目录选择已取消(code=" + resultCode + ")", "err");
-                  }
-              }
-
-              private void notifyWebStatus(String msg, String level) {
-                  lastStatusMsg = msg != null ? msg : "";
-                  lastStatusLevel = level != null ? level : "";
-                  persistStatus(lastStatusMsg, lastStatusLevel);
-                  runOnUiThread(() -> {
-                      if (!lastStatusMsg.isEmpty()) {
-                          Toast.makeText(this, lastStatusMsg, Toast.LENGTH_LONG).show();
-                      }
-                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                      if (webView != null) {
-                          String js = "window.setImportStatus && window.setImportStatus("
-                                  + JSONObject.quote(lastStatusMsg) + "," + JSONObject.quote(lastStatusLevel) + ");";
-                          webView.evaluateJavascript(js, null);
-                      }
-                  });
-              }
-
-              private void flushPendingFolderToWeb() {
-                  String name = pendingFolderName;
-                  String json = pendingFolderJson;
-                  if (name == null || json == null) return;
-                  runOnUiThread(() -> {
-                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                      if (webView == null) return;
-                      String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
-                              + JSONObject.quote(name) + ","
-                              + JSONObject.quote(json) + ");";
-                      webView.evaluateJavascript(js, null);
-                  });
+                  startAndBindService();
               }
 
               private void registerNativeBridgeNow() {
@@ -478,345 +426,9 @@ jobs:
                   } else {
                       startService(intent);
                   }
-                  bindService(intent, serviceConn, Context.BIND_AUTO_CREATE);
-              }
-
-              private synchronized void startLocalFileServer() {
-                  if (serverRunning && serverSocket != null && !serverSocket.isClosed() && localPort > 0) return;
-                  try {
-                      ServerSocket ss = new ServerSocket();
-                      ss.setReuseAddress(true);
-                      ss.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 50);
-                      serverSocket = ss;
-                      localPort = ss.getLocalPort();
-                      serverRunning = true;
-                      ioPool.execute(() -> {
-                          while (serverRunning && serverSocket != null && !serverSocket.isClosed()) {
-                              try {
-                                  Socket client = serverSocket.accept();
-                                  client.setSoTimeout(15000);
-                                  ioPool.execute(() -> handleHttpClient(client));
-                              } catch (Exception ignored) {
-                                  if (!serverRunning) break;
-                              }
-                          }
-                      });
-                  } catch (Exception ignored) {
-                      localPort = 0;
-                      serverRunning = false;
+                  if (!bound) {
+                      bindService(intent, serviceConn, Context.BIND_AUTO_CREATE);
                   }
-              }
-
-              private String sha1Hex(String s) {
-                  try {
-                      MessageDigest md = MessageDigest.getInstance("SHA-1");
-                      byte[] d = md.digest(s.getBytes(StandardCharsets.UTF_8));
-                      StringBuilder sb = new StringBuilder(d.length * 2);
-                      for (byte b : d) sb.append(String.format(Locale.US, "%02x", b));
-                      return sb.toString();
-                  } catch (Exception e) {
-                      return Integer.toHexString(s.hashCode());
-                  }
-              }
-
-              private File resolveCachedFileById(String id) {
-                  if (id == null || id.isEmpty()) return null;
-                  File cached = serveFiles.get(id);
-                  if (cached != null && cached.exists() && cached.length() > 0L) return cached;
-                  File root = new File(getCacheDir(), "picked_trees");
-                  if (!root.exists()) return null;
-                  File found = findFilePrefix(root, id + "_");
-                  if (found != null && found.exists() && found.length() > 0L) {
-                      serveFiles.put(id, found);
-                      return found;
-                  }
-                  return null;
-              }
-
-              private File findFilePrefix(File dir, String prefix) {
-                  File[] list = dir.listFiles();
-                  if (list == null) return null;
-                  for (File f : list) {
-                      if (f.isDirectory()) {
-                          File sub = findFilePrefix(f, prefix);
-                          if (sub != null) return sub;
-                      } else if (f.getName().startsWith(prefix)) {
-                          return f;
-                      }
-                  }
-                  return null;
-              }
-
-              private String readAsciiLine(InputStream in) throws Exception {
-                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                  int prev = -1, cur;
-                  while ((cur = in.read()) != -1) {
-                      if (cur == '\n' && prev == '\r') {
-                          byte[] arr = baos.toByteArray();
-                          int len = arr.length > 0 && arr[arr.length - 1] == '\r' ? arr.length - 1 : arr.length;
-                          return new String(arr, 0, len, StandardCharsets.US_ASCII);
-                      }
-                      baos.write(cur);
-                      prev = cur;
-                  }
-                  return baos.size() == 0 ? null : baos.toString(StandardCharsets.US_ASCII.name());
-              }
-
-              private void handleHttpClient(Socket client) {
-                  try (Socket sock = client;
-                       InputStream rawIn = new BufferedInputStream(sock.getInputStream());
-                       OutputStream out = sock.getOutputStream()) {
-                      String reqLine = readAsciiLine(rawIn);
-                      if (reqLine == null) return;
-                      String[] parts = reqLine.split(" ");
-                      if (parts.length < 2) return;
-                      String method = parts[0].toUpperCase(Locale.ROOT);
-                      if ("OPTIONS".equals(method)) {
-                          String cors = "HTTP/1.1 204 No Content\r\n"
-                                  + "Access-Control-Allow-Origin: *\r\n"
-                                  + "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
-                                  + "Access-Control-Allow-Headers: Range\r\n"
-                                  + "Content-Length: 0\r\n"
-                                  + "Connection: close\r\n\r\n";
-                          out.write(cors.getBytes(StandardCharsets.US_ASCII));
-                          out.flush();
-                          return;
-                      }
-                      if (!"GET".equals(method) && !"HEAD".equals(method)) return;
-                      String rangeHeader = null;
-                      String line;
-                      while ((line = readAsciiLine(rawIn)) != null && !line.isEmpty()) {
-                          if (line.toLowerCase(Locale.ROOT).startsWith("range:")) {
-                              rangeHeader = line.substring("range:".length()).trim();
-                          }
-                      }
-                      String path = parts[1];
-                      int qIdx = path.indexOf('?');
-                      if (qIdx >= 0) path = path.substring(0, qIdx);
-                      if (!path.startsWith("/media/")) {
-                          out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-                          return;
-                      }
-                      String rawId = URLDecoder.decode(path.substring("/media/".length()), StandardCharsets.UTF_8.name());
-                      String id = rawId.replaceAll("\\.[^./]+$", "");
-                      File file = resolveCachedFileById(id);
-                      if (file == null || !file.exists() || file.length() <= 0L) {
-                          out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-                          return;
-                      }
-                      long totalLen = file.length();
-                      String mime = guessMime(file.getName());
-                      long start = 0;
-                      long end = totalLen - 1;
-                      boolean isRange = false;
-                      if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-                          String spec = rangeHeader.substring("bytes=".length());
-                          int dash = spec.indexOf('-');
-                          try {
-                              if (dash >= 0) {
-                                  String sPart = spec.substring(0, dash).trim();
-                                  String ePart = spec.substring(dash + 1).trim();
-                                  if (!sPart.isEmpty()) start = Long.parseLong(sPart);
-                                  if (!ePart.isEmpty()) end = Math.min(totalLen - 1, Long.parseLong(ePart));
-                                  if (start <= end && start < totalLen) isRange = true;
-                              }
-                          } catch (Exception ignored) {}
-                      }
-                      long contentLen = end - start + 1;
-                      String headers = (isRange ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n")
-                              + "Content-Type: " + mime + "\r\n"
-                              + "Accept-Ranges: bytes\r\n"
-                              + (isRange ? ("Content-Range: bytes " + start + "-" + end + "/" + totalLen + "\r\n") : "")
-                              + "Content-Length: " + contentLen + "\r\n"
-                              + "Access-Control-Allow-Origin: *\r\n"
-                              + "X-Content-Type-Options: nosniff\r\n"
-                              + "Connection: close\r\n\r\n";
-                      out.write(headers.getBytes(StandardCharsets.US_ASCII));
-                      if ("HEAD".equals(method)) {
-                          out.flush();
-                          return;
-                      }
-                      try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
-                          raf.seek(start);
-                          byte[] buf = new byte[65536];
-                          long remaining = contentLen;
-                          while (remaining > 0) {
-                              int n = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
-                              if (n == -1) break;
-                              out.write(buf, 0, n);
-                              remaining -= n;
-                          }
-                      }
-                      out.flush();
-                  } catch (Exception ignored) {}
-              }
-
-              private String guessMime(String name) {
-                  String l = name.toLowerCase(Locale.ROOT);
-                  if (l.endsWith(".mp3")) return "audio/mpeg";
-                  if (l.endsWith(".m4a") || l.endsWith(".aac")) return "audio/mp4";
-                  if (l.endsWith(".wav")) return "audio/wav";
-                  if (l.endsWith(".ogg") || l.endsWith(".opus")) return "audio/ogg";
-                  if (l.endsWith(".flac")) return "audio/flac";
-                  if (l.endsWith(".mp4") || l.endsWith(".m4v")) return "video/mp4";
-                  if (l.endsWith(".webm")) return "video/webm";
-                  if (l.endsWith(".mkv")) return "video/x-matroska";
-                  if (l.endsWith(".mov")) return "video/quicktime";
-                  if (l.endsWith(".srt") || l.endsWith(".vtt") || l.endsWith(".lrc") || l.endsWith(".txt")) {
-                      return "text/plain; charset=utf-8";
-                  }
-                  return "application/octet-stream";
-              }
-
-              private Intent buildFolderPickerIntent() {
-                  Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                  intent.addFlags(
-                          Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                  | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                                  | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                                  | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                  );
-                  intent.putExtra("android.content.extra.SHOW_ADVANCED", true);
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      try {
-                          Uri initialUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload");
-                          intent.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, initialUri);
-                      } catch (Exception ignored) {}
-                  }
-                  return intent;
-              }
-
-              public void openFolderPickerNative() {
-                  runOnUiThread(() -> {
-                      try {
-                          Intent intent = buildFolderPickerIntent();
-                          notifyWebStatus("正在打开系统目录选择器...", "");
-                          if (folderLauncher != null) {
-                              folderLauncher.launch(intent);
-                          } else {
-                              startActivityForResult(intent, REQUEST_CODE_PICK_FOLDER);
-                          }
-                      } catch (Exception e1) {
-                          try {
-                              Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                              fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                              startActivityForResult(fallback, REQUEST_CODE_PICK_FOLDER);
-                          } catch (Exception e2) {
-                              notifyWebStatus("打开目录选择器失败:" + e2.getMessage(), "err");
-                          }
-                      }
-                  });
-              }
-
-              public void handlePickedTreeUri(Uri treeUri) {
-                  if (treeUri == null) {
-                      notifyWebStatus("treeUri 为空", "err");
-                      return;
-                  }
-                  notifyWebStatus("已收到目录授权，开始扫描...", "");
-                  ioPool.execute(() -> collectAndSendTree(treeUri));
-              }
-
-              private String resolveFolderName(Uri treeUri, DocumentFile root) {
-                  if (root != null && root.getName() != null && !root.getName().trim().isEmpty()) {
-                      return root.getName().trim();
-                  }
-                  try {
-                      String path = treeUri.getPath();
-                      if (path != null) {
-                          int colon = path.lastIndexOf(':');
-                          String tail = colon >= 0 ? path.substring(colon + 1) : path;
-                          if (tail.contains("/")) tail = tail.substring(tail.lastIndexOf('/') + 1);
-                          tail = URLDecoder.decode(tail, StandardCharsets.UTF_8.name()).trim();
-                          if (!tail.isEmpty()) return tail;
-                      }
-                  } catch (Exception ignored) {}
-                  return "导入文件夹";
-              }
-
-              private void collectAndSendTree(Uri treeUri) {
-                  try {
-                      DocumentFile root = DocumentFile.fromTreeUri(this, treeUri);
-                      if (root == null) {
-                          notifyWebStatus("无法访问该目录(root null)", "err");
-                          return;
-                      }
-                      String folderName = resolveFolderName(treeUri, root);
-                      String treeKey = sha1Hex(treeUri.toString());
-                      File pickedRoot = new File(getCacheDir(), "picked_trees");
-                      File cacheRoot = new File(pickedRoot, treeKey);
-                      if (!cacheRoot.exists()) cacheRoot.mkdirs();
-                      JSONArray arr = new JSONArray();
-                      collectRecursive(root, "", treeKey, cacheRoot, arr);
-                      final String finalFolderName = folderName;
-                      final String jsonStr = arr.toString();
-                      final int count = arr.length();
-                      pendingFolderName = finalFolderName;
-                      pendingFolderJson = jsonStr;
-                      persistPendingFolder(finalFolderName, jsonStr);
-                      runOnUiThread(() -> {
-                          Toast.makeText(this, "已扫描 " + count + "个文件，正在生成列表...", Toast.LENGTH_SHORT).show();
-                          WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                          if (webView != null) {
-                              String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
-                                      + JSONObject.quote(finalFolderName) + ","
-                                      + JSONObject.quote(jsonStr) + ");";
-                              webView.evaluateJavascript(js, null);
-                          } else {
-                              notifyWebStatus("WebView 为空，已缓存待恢复", "err");
-                          }
-                      });
-                  } catch (Throwable t) {
-                      notifyWebStatus("读取失败(" + t.getClass().getSimpleName() + "): " + t.getMessage(), "err");
-                  }
-              }
-
-              private void collectRecursive(DocumentFile dir, String relPrefix, String treeKey, File cacheRoot, JSONArray out) {
-                  DocumentFile[] children = dir.listFiles();
-                  if (children == null) return;
-                  for (DocumentFile child : children) {
-                      if (child == null || child.getName() == null) continue;
-                      String name = child.getName();
-                      String relPath = relPrefix.isEmpty() ? name : relPrefix + "/" + name;
-                      if (child.isDirectory()) {
-                          collectRecursive(child, relPath, treeKey, cacheRoot, out);
-                      } else if (child.isFile()) {
-                          long size = child.length();
-                          if (size <= 0L) continue;
-                          if (!isSupportedMediaOrSub(name)) continue;
-                          try {
-                              String id = sha1Hex(treeKey + "|" + relPath + "|" + size);
-                              File target = new File(cacheRoot, id + "_" + name.replaceAll("[/\\\\]", "_"));
-                              if (!target.exists() || target.length() != size) {
-                                  try (InputStream in = getContentResolver().openInputStream(child.getUri());
-                                       OutputStream os = new FileOutputStream(target)) {
-                                      if (in == null) continue;
-                                      byte[] buf = new byte[65536];
-                                      int n;
-                                      while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
-                                  }
-                              }
-                              if (!target.exists() || target.length() <= 0L) continue;
-                              serveFiles.put(id, target);
-                              String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT) : "";
-                              String url = localPort > 0
-                                      ? "http://127.0.0.1:" + localPort + "/media/" + Uri.encode(id) + ext
-                                      : Uri.fromFile(target).toString();
-                              JSONObject obj = new JSONObject();
-                              obj.put("id", id);
-                              obj.put("name", name);
-                              obj.put("relPath", relPath);
-                              obj.put("mime", guessMime(name));
-                              obj.put("url", url);
-                              out.put(obj);
-                          } catch (Exception ignored) {}
-                      }
-                  }
-              }
-
-              private boolean isSupportedMediaOrSub(String name) {
-                  String l = name.toLowerCase(Locale.ROOT);
-                  return l.matches(".*\\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v|srt|lrc|vtt|txt)$");
               }
 
               public static void dispatchKeyFromService(String code) {
@@ -863,7 +475,7 @@ jobs:
               @Override
               public boolean dispatchKeyEvent(KeyEvent event) {
                   if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
-                      String mapped = mapKeyCode(event.getKeyCode());
+                      String mapped = mapMediaKeyCode(event.getKeyCode());
                       if (mapped != null) {
                           sendKeyToWeb(mapped);
                           return true;
@@ -872,7 +484,7 @@ jobs:
                   return super.dispatchKeyEvent(event);
               }
 
-              private String mapKeyCode(int keyCode) {
+              public static String mapMediaKeyCode(int keyCode) {
                   switch (keyCode) {
                       case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: return "MediaPlayPause";
                       case KeyEvent.KEYCODE_MEDIA_PLAY: return "MediaPlay";
@@ -887,13 +499,10 @@ jobs:
 
               @Override
               public void onDestroy() {
-                  if (bound) { unbindService(serviceConn); bound = false; }
-                  serverRunning = false;
-                  if (serverSocket != null) {
-                      try { serverSocket.close(); } catch (Exception ignored) {}
-                      serverSocket = null;
+                  if (bound) {
+                      try { unbindService(serviceConn); } catch (Exception ignored) {}
+                      bound = false;
                   }
-                  ioPool.shutdownNow();
                   super.onDestroy();
               }
 
@@ -902,65 +511,8 @@ jobs:
                   NativeBridge(MainActivity activity) { this.activity = activity; }
 
                   @JavascriptInterface
-                  public void pickFolder() { activity.openFolderPickerNative(); }
-
-                  @JavascriptInterface
-                  public String getLastStatus() { return activity.lastStatusMsg; }
-
-                  @JavascriptInterface
-                  public String getMediaUrl(String id) {
-                      if (id == null || id.isEmpty()) return "";
-                      activity.startLocalFileServer();
-                      File f = activity.resolveCachedFileById(id);
-                      if (f == null || !f.exists()) return "";
-                      String name = f.getName();
-                      String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT) : "";
-                      return activity.localPort > 0
-                              ? "http://127.0.0.1:" + activity.localPort + "/media/" + Uri.encode(id) + ext
-                              : Uri.fromFile(f).toString();
-                  }
-
-                  @JavascriptInterface
-                  public String readMediaBase64(String id) {
-                      if (id == null || id.isEmpty()) return "";
-                      File f = activity.resolveCachedFileById(id);
-                      if (f == null || !f.exists() || f.length() <= 0L || f.length() > 35L * 1024L * 1024L) return "";
-                      try (FileInputStream fis = new FileInputStream(f);
-                           ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-                          byte[] buf = new byte[65536];
-                          int n;
-                          while ((n = fis.read(buf)) != -1) baos.write(buf, 0, n);
-                          return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
-                      } catch (Exception ignored) {
-                          return "";
-                      }
-                  }
-
-                  @JavascriptInterface
-                  public void clearPendingFolder() {
-                      activity.pendingFolderName = null;
-                      activity.pendingFolderJson = null;
-                      activity.persistPendingFolder(null, null);
-                  }
-
-                  @JavascriptInterface
-                  public String readTextMedia(String id) {
-                      if (id == null) return "";
-                      File f = activity.resolveCachedFileById(id);
-                      if (f == null || !f.exists() || f.length() > 5 * 1024 * 1024) return "";
-                      try (FileInputStream fis = new FileInputStream(f);
-                           ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-                          byte[] buf = new byte[8192];
-                          int n;
-                          while ((n = fis.read(buf)) != -1) baos.write(buf, 0, n);
-                          return baos.toString(StandardCharsets.UTF_8.name());
-                      } catch (Exception ignored) {
-                          return "";
-                      }
-                  }
-
-                  @JavascriptInterface
                   public void setPlaybackState(boolean playing, String title, String artist) {
+                      activity.startAndBindService();
                       if (activity.bound && activity.mediaService != null) {
                           activity.mediaService.updateState(playing, title, artist);
                       }
@@ -969,10 +521,9 @@ jobs:
           }
           EOF
 
-      - name: Patch Web Assets for Folder Retry
+      - name: Patch Web Assets (Remove Folder Picker)
         run: |
           python3 - <<'PY'
-          import re
           from pathlib import Path
 
           p = Path("www/index.html")
@@ -980,52 +531,23 @@ jobs:
               raise SystemExit(0)
 
           s = p.read_text(encoding="utf-8")
-          replacement = """player.onerror = () => {
-            const err = player.error;
-            const code = err ? err.code : 0;
-            const pl = playlists[currentListName];
-            const curItem = pl && trackIdx >= 0 ? pl.tracks[trackIdx] : null;
-            if (code === 4 && curItem && !curItem.file && curItem.id) {
-              if (!player._retriedBridge && window.AndroidBridge?.getMediaUrl) {
-                player._retriedBridge = true;
-                const fresh = window.AndroidBridge.getMediaUrl(curItem.id);
-                if (fresh && fresh !== player.src) {
-                  curItem.url = fresh;
-                  player.src = fresh;
-                  player.load();
-                  return;
-                }
-              }
-              if (!player._retriedBlob && window.AndroidBridge?.readMediaBase64) {
-                player._retriedBlob = true;
-                try {
-                  const b64 = window.AndroidBridge.readMediaBase64(curItem.id);
-                  if (b64) {
-                    const bin = atob(b64);
-                    const bytes = new Uint8Array(bin.length);
-                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                    const blob = new Blob([bytes], { type: curItem.mime || 'audio/mpeg' });
-                    if (player._blobUrl) URL.revokeObjectURL(player._blobUrl);
-                    const blobUrl = URL.createObjectURL(blob);
-                    player._blobUrl = blobUrl;
-                    player.src = blobUrl;
-                    player.load();
-                    player.play().catch(() => {});
-                    return;
-                  }
-                } catch {}
-              }
-            }
-            const msg = `播放错误(code=${code}) ${player.currentSrc || player.src || ''}`;
-            setImportStatus(msg, 'err');
-            showToast(msg, 5000);
-            playBtn.textContent = '▶';
-          };"""
-
-          pattern = re.compile(r"player\.onerror\s*=\s*\(\)\s*=>\s*\{.*?\n\s*\};", re.S)
-          if pattern.search(s):
-              s = pattern.sub(replacement, s, count=1)
-              p.write_text(s, encoding="utf-8")
+          s = s.replace(
+              '<button class="btn btn-primary" onclick="openFolderPicker()">📁 选文件夹</button>',
+              '<button class="btn btn-primary" style="display:none" onclick="openFolderPicker()">📁 选文件夹</button>'
+          )
+          s = s.replace(
+              '点击「📁 选文件夹」或「📄 选文件」创建列表',
+              '点击「📄 选文件」创建列表'
+          )
+          s = s.replace(
+              '点击「📁 选文件夹」或「📄 选文件」创建列表',
+              '点击「📄 选文件」创建列表'
+          )
+          old_fn = "async function openFolderPicker(retry = 0) {"
+          new_fn = "async function openFolderPicker(retry = 0) { filesInput.click(); return;"
+          if old_fn in s and new_fn not in s:
+              s = s.replace(old_fn, new_fn, 1)
+          p.write_text(s, encoding="utf-8")
           PY
 
       - name: Sync Capacitor Android
