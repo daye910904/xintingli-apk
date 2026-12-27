@@ -49,7 +49,7 @@ jobs:
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
           BUILD_GRADLE="android/app/build.gradle"
           if [ -f "$BUILD_GRADLE" ] && ! grep -q "androidx.documentfile:documentfile" "$BUILD_GRADLE"; then
-            sed -i 's/dependencies {/dependencies {\n implementation "androidx.documentfile:documentfile:1.0.1"/' "$BUILD_GRADLE"
+            sed -i 's/dependencies {/dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"/' "$BUILD_GRADLE"
           fi
           STRINGS_XML="android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
@@ -78,7 +78,6 @@ jobs:
           public class PlaybackForegroundService extends Service {
               public static final String CHANNEL_ID = "xintingli_silent_keepalive";
               public static final int NOTIF_ID = 1001;
-
               private final IBinder binder = new LocalBinder();
 
               public class LocalBinder extends Binder {
@@ -161,7 +160,6 @@ jobs:
 
           @CapacitorPlugin(name = "FolderPicker")
           public class FolderPickerPlugin extends Plugin {
-
               @PluginMethod
               public void pickFolder(PluginCall call) {
                   Activity activity = getActivity();
@@ -215,12 +213,14 @@ jobs:
           import org.json.JSONObject;
 
           import java.io.BufferedReader;
+          import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
           import java.io.InputStream;
           import java.io.InputStreamReader;
           import java.io.OutputStream;
+          import java.io.RandomAccessFile;
           import java.lang.ref.WeakReference;
           import java.net.InetAddress;
           import java.net.ServerSocket;
@@ -297,7 +297,6 @@ jobs:
                   );
                   registerPlugin(FolderPickerPlugin.class);
                   super.onCreate(savedInstanceState);
-
                   restorePersistedState();
                   startLocalFileServer();
                   registerNativeBridgeNow();
@@ -471,6 +470,13 @@ jobs:
                       if (reqLine == null || !reqLine.startsWith("GET ")) return;
                       String[] parts = reqLine.split(" ");
                       if (parts.length < 2) return;
+                      String rangeHeader = null;
+                      String line;
+                      while ((line = br.readLine()) != null && !line.isEmpty()) {
+                          if (line.toLowerCase(Locale.ROOT).startsWith("range:")) {
+                              rangeHeader = line.substring("range:".length()).trim();
+                          }
+                      }
                       String path = parts[1];
                       int qIdx = path.indexOf('?');
                       if (qIdx >= 0) path = path.substring(0, qIdx);
@@ -484,17 +490,43 @@ jobs:
                           out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                           return;
                       }
+                      long totalLen = file.length();
                       String mime = guessMime(file.getName());
-                      String headers = "HTTP/1.1 200 OK\r\n"
+                      long start = 0;
+                      long end = totalLen - 1;
+                      boolean isRange = false;
+                      if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                          String spec = rangeHeader.substring("bytes=".length());
+                          int dash = spec.indexOf('-');
+                          try {
+                              if (dash >= 0) {
+                                  String sPart = spec.substring(0, dash).trim();
+                                  String ePart = spec.substring(dash + 1).trim();
+                                  if (!sPart.isEmpty()) start = Long.parseLong(sPart);
+                                  if (!ePart.isEmpty()) end = Math.min(totalLen - 1, Long.parseLong(ePart));
+                                  if (start <= end && start < totalLen) isRange = true;
+                              }
+                          } catch (Exception ignored) {}
+                      }
+                      long contentLen = end - start + 1;
+                      String headers = (isRange ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n")
                               + "Content-Type: " + mime + "\r\n"
-                              + "Content-Length: " + file.length() + "\r\n"
+                              + "Accept-Ranges: bytes\r\n"
+                              + (isRange ? ("Content-Range: bytes " + start + "-" + end + "/" + totalLen + "\r\n") : "")
+                              + "Content-Length: " + contentLen + "\r\n"
                               + "Access-Control-Allow-Origin: *\r\n"
                               + "Connection: close\r\n\r\n";
                       out.write(headers.getBytes(StandardCharsets.US_ASCII));
-                      try (FileInputStream fis = new FileInputStream(file)) {
+                      try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+                          raf.seek(start);
                           byte[] buf = new byte[65536];
-                          int n;
-                          while ((n = fis.read(buf)) != -1) out.write(buf, 0, n);
+                          long remaining = contentLen;
+                          while (remaining > 0) {
+                              int n = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
+                              if (n == -1) break;
+                              out.write(buf, 0, n);
+                              remaining -= n;
+                          }
                       }
                       out.flush();
                   } catch (Exception ignored) {}
@@ -573,10 +605,8 @@ jobs:
                       String folderName = resolveFolderName(treeUri, root);
                       File cacheRoot = new File(getCacheDir(), "picked_trees/" + UUID.randomUUID());
                       if (!cacheRoot.exists()) cacheRoot.mkdirs();
-
                       JSONArray arr = new JSONArray();
                       collectRecursive(root, "", cacheRoot, arr);
-
                       final String finalFolderName = folderName;
                       final String jsonStr = arr.toString();
                       final int count = arr.length();
@@ -628,6 +658,7 @@ jobs:
                                       ? "http://127.0.0.1:" + localPort + "/media/" + Uri.encode(id)
                                       : Uri.fromFile(target).toString();
                               JSONObject obj = new JSONObject();
+                              obj.put("id", id);
                               obj.put("name", name);
                               obj.put("relPath", relPath);
                               obj.put("mime", guessMime(name));
@@ -736,6 +767,22 @@ jobs:
                       activity.pendingFolderName = null;
                       activity.pendingFolderJson = null;
                       activity.persistPendingFolder(null, null);
+                  }
+
+                  @JavascriptInterface
+                  public String readTextMedia(String id) {
+                      if (id == null) return "";
+                      File f = activity.serveFiles.get(id);
+                      if (f == null || !f.exists() || f.length() > 5 * 1024 * 1024) return "";
+                      try (FileInputStream fis = new FileInputStream(f);
+                           ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                          byte[] buf = new byte[8192];
+                          int n;
+                          while ((n = fis.read(buf)) != -1) baos.write(buf, 0, n);
+                          return baos.toString(StandardCharsets.UTF_8.name());
+                      } catch (Exception ignored) {
+                          return "";
+                      }
                   }
 
                   @JavascriptInterface
