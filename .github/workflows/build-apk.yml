@@ -22,7 +22,7 @@ jobs:
 
       - name: Setup Android SDK env
         run: |
-          SDK_DIR="\( {ANDROID_HOME:- \){ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
@@ -30,10 +30,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            \~/.gradle/caches
-            \~/.gradle/wrapper
-            \~/.npm
-          key: \( {{ runner.os }}-cap6-gradle- \){{ hashFiles('package-lock.json', 'package.json', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.npm
+          key: ${{ runner.os }}-cap6-gradle-${{ hashFiles('package-lock.json', 'package.json', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-cap6-gradle-
 
@@ -71,18 +71,18 @@ jobs:
 
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
-            python3 << 'PY'
+            python3 - <<'PY'
           from pathlib import Path
           p = Path("android/app/src/main/AndroidManifest.xml")
           xml = p.read_text(encoding="utf-8")
 
           perms = [
-              'android.permission.FOREGROUND_SERVICE',
-              'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
-              'android.permission.WAKE_LOCK',
-              'android.permission.RECEIVE_BOOT_COMPLETED',
-              'android.permission.POST_NOTIFICATIONS',
-              'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+              "android.permission.WAKE_LOCK",
+              "android.permission.RECEIVE_BOOT_COMPLETED",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
           ]
           for perm in perms:
               tag = f'<uses-permission android:name="{perm}" />'
@@ -90,24 +90,26 @@ jobs:
                   xml = xml.replace("<application", f"    {tag}\n    <application", 1)
 
           if "PlaybackForegroundService" not in xml:
-              svc = '''        <service
-              android:name=".PlaybackForegroundService"
-              android:enabled="true"
-              android:exported="false"
-              android:foregroundServiceType="mediaPlayback"
-              android:stopWithTask="false" />
-          <receiver
-              android:name=".BootReceiver"
-              android:enabled="true"
-              android:exported="true">
-              <intent-filter>
-                  <action android:name="android.intent.action.BOOT_COMPLETED" />
-                  <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
-                  <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-                  <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
-              </intent-filter>
-          </receiver>
-      </application>'''
+              svc = (
+                  '        <service\n'
+                  '            android:name=".PlaybackForegroundService"\n'
+                  '            android:enabled="true"\n'
+                  '            android:exported="false"\n'
+                  '            android:foregroundServiceType="mediaPlayback"\n'
+                  '            android:stopWithTask="false" />\n'
+                  '        <receiver\n'
+                  '            android:name=".BootReceiver"\n'
+                  '            android:enabled="true"\n'
+                  '            android:exported="true">\n'
+                  '            <intent-filter>\n'
+                  '                <action android:name="android.intent.action.BOOT_COMPLETED" />\n'
+                  '                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />\n'
+                  '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />\n'
+                  '                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />\n'
+                  '            </intent-filter>\n'
+                  '        </receiver>\n'
+                  '    </application>'
+              )
               xml = xml.replace("</application>", svc, 1)
 
           p.write_text(xml, encoding="utf-8")
@@ -536,7 +538,6 @@ jobs:
                       } catch (Exception ignored) {}
                       mediaSession = null;
                   }
-                  scheduleRestart(2000L);
                   super.onDestroy();
               }
           }
@@ -551,15 +552,12 @@ jobs:
           import android.content.Intent;
           import android.content.ServiceConnection;
           import android.content.pm.PackageManager;
-          import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.IBinder;
           import android.os.Looper;
-          import android.os.PowerManager;
           import android.os.SystemClock;
-          import android.provider.Settings;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
@@ -601,7 +599,6 @@ jobs:
               private String lastBridgeArtist = "";
               private String queuedKeyForWeb = null;
               private boolean keyFlushScheduled = false;
-              private boolean batteryOptRequested = false;
               private ActivityResultLauncher<String> notifPermissionLauncher;
 
               private final ServiceConnection serviceConn = new ServiceConnection() {
@@ -647,20 +644,6 @@ jobs:
                           }
                       } catch (Exception ignored) {}
                   }
-              }
-
-              private void requestIgnoreBatteryOptimizations() {
-                  if (batteryOptRequested) return;
-                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
-                  try {
-                      PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                      if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
-                          batteryOptRequested = true;
-                          Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                          i.setData(Uri.parse("package:" + getPackageName()));
-                          startActivity(i);
-                      }
-                  } catch (Exception ignored) {}
               }
 
               @Override
@@ -832,13 +815,8 @@ jobs:
                       activity.lastBridgeArtist = safeArtist;
 
                       activity.mainHandler.post(() -> {
-                          if (playing) {
-                              activity.requestIgnoreBatteryOptimizations();
-                          }
                           if (activity.bound && activity.mediaService != null) {
                               activity.mediaService.updateState(playing, safeTitle, safeArtist);
-                          } else {
-                              activity.ensureServiceBoundOnce();
                           }
                       });
                   }
@@ -848,15 +826,37 @@ jobs:
 
       - name: Patch Web Assets (Remove Folder Picker & Keepalive)
         run: |
-          python3 -c 'from pathlib import Path; p=Path("www/index.html"); s=p.read_text(encoding="utf-8") if p.exists() else ""; s=s.replace("<button class=\"btn btn-primary\" onclick=\"openFolderPicker()\">📁 选文件夹</button>","<button class=\"btn btn-primary\" style=\"display:none\" onclick=\"openFolderPicker()\">📁 选文件夹</button>").replace("点击「📁 选文件夹」或「📄 选文件」创建列表","点击「📄 选文件」创建列表").replace("async function openFolderPicker(retry = 0) {","async function openFolderPicker(retry = 0) { filesInput.click(); return;",1).replace("if (code) dispatchMediaKey(String(code));","if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }",1); p.write_text(s,encoding="utf-8") if p.exists() else None'
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("www/index.html")
+          if not p.exists():
+              raise SystemExit(0)
+          s = p.read_text(encoding="utf-8")
+          s = s.replace(
+              '<button class="btn btn-primary" onclick="openFolderPicker()">📁 选文件夹</button>',
+              '<button class="btn btn-primary" style="display:none" onclick="openFolderPicker()">📁 选文件夹</button>'
+          )
+          s = s.replace("点击「📁 选文件夹」或「📄 选文件」创建列表", "点击「📄 选文件」创建列表")
+          s = s.replace(
+              "async function openFolderPicker(retry = 0) {",
+              "async function openFolderPicker(retry = 0) { filesInput.click(); return;",
+              1
+          )
+          s = s.replace(
+              "if (code) dispatchMediaKey(String(code));",
+              "if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }",
+              1
+          )
+          p.write_text(s, encoding="utf-8")
+          PY
 
       - name: Sync Capacitor Android
         run: |
           npx --yes @capacitor/cli@6 sync android
-          ls -la android/app/src/main/assets/capacitor.config.json
+          ls -la android/app/src/main/assets/capacitor.config.json || true
           echo "=== capacitor.config.json ==="
           cat android/app/src/main/assets/capacitor.config.json || true
-          echo "=== AndroidManifest.xml (<application>) ==="
+          echo "=== AndroidManifest.xml (application) ==="
           grep -n -C 5 "<application" android/app/src/main/AndroidManifest.xml || true
 
       - name: Assemble Debug APK
