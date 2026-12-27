@@ -799,6 +799,10 @@ jobs:
         run: |
           npx cap sync android
           ls -la android/app/src/main/assets/capacitor.config.json
+          echo "=== capacitor.config.json ==="
+          cat android/app/src/main/assets/capacitor.config.json || true
+          echo "=== AndroidManifest.xml (<application>) ==="
+          grep -n -C 5 "<application" android/app/src/main/AndroidManifest.xml || true
 
       - name: Assemble Debug APK
         working-directory: android
