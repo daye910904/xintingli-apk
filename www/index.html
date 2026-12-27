@@ -76,7 +76,7 @@
 
   <main>
     <div class="card media-stage">
-      <video id="player" playsinline></video>
+      <video id="player" playsinline preload="metadata"></video>
       <div class="blind-overlay" id="blindOverlay"><div>🎧</div><div>盲听模式</div></div>
       <div class="sub-overlay" id="subOverlay">点击「📁 选文件夹」或「📄 选文件」创建列表（自动匹配字幕与保存进度）</div>
     </div>
@@ -184,6 +184,7 @@
     let playlists = {};
     let currentListName = '';
     let trackIdx = -1;
+    let playSeq = 0;
     let rawSentences = [{ start: 0, end: 9999, text: '导入文件夹或文件后自动匹配字幕' }];
     let unmergedRawSentences = rawSentences.slice();
     let sentences = rawSentences.slice();
@@ -217,6 +218,21 @@
     const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
+
+    function resolveTrackUrl(item) {
+      if (!item) return '';
+      if (item.file) return '';
+      if (item.id && window.AndroidBridge?.getMediaUrl) {
+        try {
+          const fresh = window.AndroidBridge.getMediaUrl(item.id);
+          if (fresh) {
+            item.url = fresh;
+            return fresh;
+          }
+        } catch {}
+      }
+      return item.url || '';
+    }
 
     function hasNativeBridge() {
       return Boolean(window.AndroidBridge && typeof window.AndroidBridge.pickFolder === 'function');
@@ -587,6 +603,7 @@
           setSpeed(pl.speed || 1, false);
           const startIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
           const first = pl.tracks[startIdx];
+          if (first) resolveTrackUrl(first);
           if (first?.file || first?.url) playTrack(startIdx, first?.lastPos || 0, false);
           setImportStatus(`已恢复列表「${currentListName}」`, 'ok');
         }
@@ -827,31 +844,53 @@
       trackIdx = i;
       pl.lastTrackIdx = i;
       const item = pl.tracks[i];
-      if (!item.file && !item.url) {
+      const freshUrl = resolveTrackUrl(item);
+      if (!item.file && !freshUrl) {
         subOverlay.textContent = '文件丢失，请重新选择该文件夹';
+        setImportStatus(`媒体「${item.name}」无可用文件或缓存已失效`, 'err');
         renderPlaylist();
         return;
       }
+      const seq = ++playSeq;
       if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = ''; }
       if (item.file) {
         const url = URL.createObjectURL(item.file);
         player._blobUrl = url;
         player.src = url;
       } else {
-        player.src = item.url;
+        player.src = freshUrl;
       }
       player.playbackRate = pl.speed || 1;
       speedSelect.value = String(player.playbackRate);
       speedLabel.textContent = `倍速 ${player.playbackRate}x`;
       seekLockUntil = Date.now() + 400;
+      player.load();
       player.onloadedmetadata = () => {
+        if (seq !== playSeq) return;
         if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
-        if (autoPlay) player.play().then(() => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); }).catch(() => {});
+        if (autoPlay) {
+          ensureKeepAlive();
+          player.play().then(() => {
+            playBtn.textContent = '⏸';
+            updateMediaSession();
+          }).catch((e) => {
+            setImportStatus(`自动播放受阻: ${e?.message || e}`, 'err');
+          });
+        }
       };
       loadSubtitleForTrack(item, resumePos);
       renderPlaylist();
       persistAll();
     }
+
+    player.onerror = () => {
+      const err = player.error;
+      const code = err ? err.code : 0;
+      const msg = `播放错误(code=${code}) ${player.currentSrc || player.src || ''}`;
+      setImportStatus(msg, 'err');
+      showToast(msg, 5000);
+      playBtn.textContent = '▶';
+    };
 
     function saveProgressNow() {
       const pl = playlists[currentListName];
@@ -923,9 +962,33 @@
     };
 
     function togglePlay() {
-      if (!player.src) return;
-      if (player.paused) player.play().catch(()=>{});
-      else player.pause();
+      const pl = playlists[currentListName];
+      const curTrack = pl?.tracks?.[trackIdx >= 0 ? trackIdx : 0];
+
+      if (!player.src || player.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+        if (curTrack) {
+          playTrack(trackIdx >= 0 ? trackIdx : 0, curTrack.lastPos || 0, true);
+          return;
+        }
+        showToast('请先导入音视频文件');
+        return;
+      }
+
+      if (player.error) {
+        playTrack(trackIdx >= 0 ? trackIdx : 0, player.currentTime || 0, true);
+        return;
+      }
+
+      if (player.paused) {
+        ensureKeepAlive();
+        player.play().catch((e) => {
+          const msg = `播放失败: ${e?.message || e}`;
+          setImportStatus(msg, 'err');
+          showToast(msg, 5000);
+        });
+      } else {
+        player.pause();
+      }
     }
 
     function setSpeed(val, persist = true) {
@@ -979,7 +1042,7 @@
         const target = Math.max(0, s.start - (repeatSentence ? (timingCfg.startPad || 0) : 0));
         const dur = isFinite(player.duration) && player.duration > 0 ? player.duration : Infinity;
         player.currentTime = Math.min(dur, target);
-        if (player.paused) player.play().catch(() => {});
+        if (player.paused) { ensureKeepAlive(); player.play().catch(() => {}); }
       }
       if (s) subOverlay.textContent = s.text;
       renderList(); updateMediaSession();
