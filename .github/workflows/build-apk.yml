@@ -41,9 +41,9 @@ jobs:
         run: |
           if [ ! -f package.json ]; then
             npm init -y
-            npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-            npx cap init "听力复读机" "com.xintingli.repeater" --web-dir www
-            npx cap add android
+            npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+            npx --yes @capacitor/cli@6 init "听力复读机" "com.xintingli.repeater" --web-dir www
+            npx --yes @capacitor/cli@6 add android
           else
             if [ -f package-lock.json ]; then
               npm ci
@@ -51,7 +51,7 @@ jobs:
               npm install
             fi
             if [ ! -d android ]; then
-              npx cap add android
+              npx --yes @capacitor/cli@6 add android
             fi
           fi
 
@@ -66,7 +66,6 @@ jobs:
           if [ -f "$STRINGS_XML" ]; then
             sed -i 's|<string name="app_name">.*</string>|<string name="app_name">听力复读机</string>|g' "$STRINGS_XML"
           fi
-          INIT_GRADLE="android/capacitor.build.gradle"
           cat <<'EOF' > android/build-repos.gradle
           allprojects {
               repositories {
@@ -878,7 +877,7 @@ jobs:
 
       - name: Sync Capacitor Android
         run: |
-          npx cap sync android
+          npx --yes @capacitor/cli@6 sync android
           ls -la android/app/src/main/assets/capacitor.config.json
           echo "=== capacitor.config.json ==="
           cat android/app/src/main/assets/capacitor.config.json || true
