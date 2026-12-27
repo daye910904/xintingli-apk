@@ -1,4 +1,4 @@
-name: Build Android APK
+Name: Build Android APK
 
 on:
   workflow_dispatch:
@@ -200,6 +200,7 @@ jobs:
           import android.os.Looper;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.widget.Toast;
 
@@ -308,6 +309,7 @@ jobs:
                   super.onResume();
                   activeInstance = new WeakReference<>(this);
                   restorePersistedState();
+                  startLocalFileServer();
                   registerNativeBridgeNow();
                   if (!lastStatusMsg.isEmpty()) {
                       mainHandler.postDelayed(() -> notifyWebStatus(lastStatusMsg, lastStatusLevel), 400);
@@ -415,6 +417,10 @@ jobs:
                   Runnable attach = () -> {
                       WebView webView = getBridge() != null ? getBridge().getWebView() : null;
                       if (webView == null) return;
+                      try {
+                          webView.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                          webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                      } catch (Exception ignored) {}
                       if (!bridgeRegistered) {
                           webView.addJavascriptInterface(new NativeBridge(this), "AndroidBridge");
                           bridgeRegistered = true;
@@ -440,7 +446,7 @@ jobs:
               }
 
               private void startLocalFileServer() {
-                  if (serverRunning) return;
+                  if (serverRunning && serverSocket != null && !serverSocket.isClosed() && localPort > 0) return;
                   try {
                       serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
                       localPort = serverSocket.getLocalPort();
@@ -459,6 +465,34 @@ jobs:
                       localPort = 0;
                       serverRunning = false;
                   }
+              }
+
+              private File resolveCachedFileById(String id) {
+                  if (id == null || id.isEmpty()) return null;
+                  File cached = serveFiles.get(id);
+                  if (cached != null && cached.exists()) return cached;
+                  File root = new File(getCacheDir(), "picked_trees");
+                  if (!root.exists()) return null;
+                  File found = findFilePrefix(root, id + "_");
+                  if (found != null && found.exists()) {
+                      serveFiles.put(id, found);
+                      return found;
+                  }
+                  return null;
+              }
+
+              private File findFilePrefix(File dir, String prefix) {
+                  File[] list = dir.listFiles();
+                  if (list == null) return null;
+                  for (File f : list) {
+                      if (f.isDirectory()) {
+                          File sub = findFilePrefix(f, prefix);
+                          if (sub != null) return sub;
+                      } else if (f.getName().startsWith(prefix)) {
+                          return f;
+                      }
+                  }
+                  return null;
               }
 
               private void handleHttpClient(Socket client) {
@@ -485,7 +519,7 @@ jobs:
                           return;
                       }
                       String id = URLDecoder.decode(path.substring("/media/".length()), StandardCharsets.UTF_8.name());
-                      File file = serveFiles.get(id);
+                      File file = resolveCachedFileById(id);
                       if (file == null || !file.exists()) {
                           out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                           return;
@@ -763,6 +797,17 @@ jobs:
                   public String getLastStatus() { return activity.lastStatusMsg; }
 
                   @JavascriptInterface
+                  public String getMediaUrl(String id) {
+                      if (id == null || id.isEmpty()) return "";
+                      activity.startLocalFileServer();
+                      File f = activity.resolveCachedFileById(id);
+                      if (f == null || !f.exists()) return "";
+                      return activity.localPort > 0
+                              ? "http://127.0.0.1:" + activity.localPort + "/media/" + Uri.encode(id)
+                              : Uri.fromFile(f).toString();
+                  }
+
+                  @JavascriptInterface
                   public void clearPendingFolder() {
                       activity.pendingFolderName = null;
                       activity.pendingFolderJson = null;
@@ -772,7 +817,7 @@ jobs:
                   @JavascriptInterface
                   public String readTextMedia(String id) {
                       if (id == null) return "";
-                      File f = activity.serveFiles.get(id);
+                      File f = activity.resolveCachedFileById(id);
                       if (f == null || !f.exists() || f.length() > 5 * 1024 * 1024) return "";
                       try (FileInputStream fis = new FileInputStream(f);
                            ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
