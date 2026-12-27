@@ -568,7 +568,8 @@ jobs:
                           out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                           return;
                       }
-                      String id = URLDecoder.decode(path.substring("/media/".length()), StandardCharsets.UTF_8.name());
+                      String rawId = URLDecoder.decode(path.substring("/media/".length()), StandardCharsets.UTF_8.name());
+                      String id = rawId.replaceAll("\\.[^./]+$", "");
                       File file = resolveCachedFileById(id);
                       if (file == null || !file.exists()) {
                           out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
@@ -744,8 +745,9 @@ jobs:
                               }
                               if (!target.exists() || target.length() <= 0L) continue;
                               serveFiles.put(id, target);
+                              String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT) : "";
                               String url = localPort > 0
-                                      ? "http://127.0.0.1:" + localPort + "/media/" + Uri.encode(id)
+                                      ? "http://127.0.0.1:" + localPort + "/media/" + Uri.encode(id) + ext
                                       : Uri.fromFile(target).toString();
                               JSONObject obj = new JSONObject();
                               obj.put("id", id);
@@ -858,8 +860,10 @@ jobs:
                       activity.startLocalFileServer();
                       File f = activity.resolveCachedFileById(id);
                       if (f == null || !f.exists()) return "";
+                      String name = f.getName();
+                      String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT) : "";
                       return activity.localPort > 0
-                              ? "http://127.0.0.1:" + activity.localPort + "/media/" + Uri.encode(id)
+                              ? "http://127.0.0.1:" + activity.localPort + "/media/" + Uri.encode(id) + ext
                               : Uri.fromFile(f).toString();
                   }
 
