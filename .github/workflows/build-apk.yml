@@ -106,6 +106,7 @@ jobs:
           import android.app.NotificationManager;
           import android.app.PendingIntent;
           import android.app.Service;
+          import android.content.ComponentName;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
           import android.os.Binder;
@@ -118,6 +119,7 @@ jobs:
 
           import androidx.core.app.NotificationCompat;
           import androidx.media.app.NotificationCompat.MediaStyle;
+          import androidx.media.session.MediaButtonReceiver;
 
           public class PlaybackForegroundService extends Service {
               public static final String CHANNEL_ID = "xintingli_silent_keepalive";
@@ -149,7 +151,16 @@ jobs:
               }
 
               private void initMediaSession() {
-                  mediaSession = new MediaSessionCompat(this, "XintingliMediaSession");
+                  ComponentName mbr = new ComponentName(this, MediaButtonReceiver.class);
+                  PendingIntent mbrIntent = PendingIntent.getBroadcast(
+                          this,
+                          0,
+                          new Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(mbr),
+                          Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                                  ? PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+                                  : PendingIntent.FLAG_UPDATE_CURRENT
+                  );
+                  mediaSession = new MediaSessionCompat(this, "XintingliMediaSession", mbr, mbrIntent);
                   mediaSession.setFlags(
                           MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS
                                   | MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
@@ -223,6 +234,7 @@ jobs:
                               NotificationManager.IMPORTANCE_LOW
                       );
                       ch.setShowBadge(false);
+                      ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                       NotificationManager nm = getSystemService(NotificationManager.class);
                       if (nm != null) nm.createNotificationChannel(ch);
                   }
@@ -257,6 +269,7 @@ jobs:
                           .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                           .setPriority(NotificationCompat.PRIORITY_LOW)
                           .setOngoing(true)
+                          .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
                           .addAction(android.R.drawable.ic_media_previous, "上句", actionIntent("MediaTrackPrevious", 1002))
                           .addAction(
                                   playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
@@ -298,8 +311,13 @@ jobs:
 
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
-                  if (intent != null && intent.hasExtra("key_code")) {
-                      MainActivity.dispatchKeyFromService(intent.getStringExtra("key_code"));
+                  if (intent != null) {
+                      if (Intent.ACTION_MEDIA_BUTTON.equals(intent.getAction()) && mediaSession != null) {
+                          MediaButtonReceiver.handleIntent(mediaSession, intent);
+                      }
+                      if (intent.hasExtra("key_code")) {
+                          MainActivity.dispatchKeyFromService(intent.getStringExtra("key_code"));
+                      }
                   }
                   return START_STICKY;
               }
@@ -395,6 +413,13 @@ jobs:
                   activeInstance = new WeakReference<>(this);
                   registerNativeBridgeNow();
                   startAndBindService();
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  activeInstance = new WeakReference<>(this);
+                  registerNativeBridgeNow();
               }
 
               private void registerNativeBridgeNow() {
@@ -521,7 +546,7 @@ jobs:
           }
           EOF
 
-      - name: Patch Web Assets (Remove Folder Picker)
+      - name: Patch Web Assets (Remove Folder Picker & Keepalive)
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -539,14 +564,16 @@ jobs:
               '点击「📁 选文件夹」或「📄 选文件」创建列表',
               '点击「📄 选文件」创建列表'
           )
-          s = s.replace(
-              '点击「📁 选文件夹」或「📄 选文件」创建列表',
-              '点击「📄 选文件」创建列表'
-          )
           old_fn = "async function openFolderPicker(retry = 0) {"
           new_fn = "async function openFolderPicker(retry = 0) { filesInput.click(); return;"
           if old_fn in s and new_fn not in s:
               s = s.replace(old_fn, new_fn, 1)
+
+          hook = "if (code) dispatchMediaKey(String(code));"
+          better_hook = "if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }"
+          if hook in s and better_hook not in s:
+              s = s.replace(hook, better_hook, 1)
+
           p.write_text(s, encoding="utf-8")
           PY
 
