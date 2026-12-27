@@ -248,13 +248,12 @@ jobs:
           import org.json.JSONArray;
           import org.json.JSONObject;
 
-          import java.io.BufferedReader;
+          import java.io.BufferedInputStream;
           import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
           import java.io.InputStream;
-          import java.io.InputStreamReader;
           import java.io.OutputStream;
           import java.io.RandomAccessFile;
           import java.lang.ref.WeakReference;
@@ -530,18 +529,34 @@ jobs:
                   return null;
               }
 
+              private String readAsciiLine(InputStream in) throws Exception {
+                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                  int prev = -1, cur;
+                  while ((cur = in.read()) != -1) {
+                      if (cur == '\n' && prev == '\r') {
+                          byte[] arr = baos.toByteArray();
+                          int len = arr.length > 0 && arr[arr.length - 1] == '\r' ? arr.length - 1 : arr.length;
+                          return new String(arr, 0, len, StandardCharsets.US_ASCII);
+                      }
+                      baos.write(cur);
+                      prev = cur;
+                  }
+                  return baos.size() == 0 ? null : baos.toString(StandardCharsets.US_ASCII.name());
+              }
+
               private void handleHttpClient(Socket client) {
                   try (Socket sock = client;
-                       InputStream rawIn = sock.getInputStream();
+                       InputStream rawIn = new BufferedInputStream(sock.getInputStream());
                        OutputStream out = sock.getOutputStream()) {
-                      BufferedReader br = new BufferedReader(new InputStreamReader(rawIn, StandardCharsets.US_ASCII));
-                      String reqLine = br.readLine();
-                      if (reqLine == null || !reqLine.startsWith("GET ")) return;
+                      String reqLine = readAsciiLine(rawIn);
+                      if (reqLine == null) return;
                       String[] parts = reqLine.split(" ");
                       if (parts.length < 2) return;
+                      String method = parts[0].toUpperCase(Locale.ROOT);
+                      if (!"GET".equals(method) && !"HEAD".equals(method)) return;
                       String rangeHeader = null;
                       String line;
-                      while ((line = br.readLine()) != null && !line.isEmpty()) {
+                      while ((line = readAsciiLine(rawIn)) != null && !line.isEmpty()) {
                           if (line.toLowerCase(Locale.ROOT).startsWith("range:")) {
                               rangeHeader = line.substring("range:".length()).trim();
                           }
@@ -550,13 +565,13 @@ jobs:
                       int qIdx = path.indexOf('?');
                       if (qIdx >= 0) path = path.substring(0, qIdx);
                       if (!path.startsWith("/media/")) {
-                          out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                          out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                           return;
                       }
                       String id = URLDecoder.decode(path.substring("/media/".length()), StandardCharsets.UTF_8.name());
                       File file = resolveCachedFileById(id);
                       if (file == null || !file.exists()) {
-                          out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                          out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                           return;
                       }
                       long totalLen = file.length();
@@ -586,6 +601,10 @@ jobs:
                               + "Access-Control-Allow-Origin: *\r\n"
                               + "Connection: close\r\n\r\n";
                       out.write(headers.getBytes(StandardCharsets.US_ASCII));
+                      if ("HEAD".equals(method)) {
+                          out.flush();
+                          return;
+                      }
                       try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
                           raf.seek(start);
                           byte[] buf = new byte[65536];
@@ -604,12 +623,14 @@ jobs:
               private String guessMime(String name) {
                   String l = name.toLowerCase(Locale.ROOT);
                   if (l.endsWith(".mp3")) return "audio/mpeg";
-                  if (l.endsWith(".m4a")) return "audio/mp4";
+                  if (l.endsWith(".m4a") || l.endsWith(".aac")) return "audio/mp4";
                   if (l.endsWith(".wav")) return "audio/wav";
                   if (l.endsWith(".ogg") || l.endsWith(".opus")) return "audio/ogg";
                   if (l.endsWith(".flac")) return "audio/flac";
                   if (l.endsWith(".mp4") || l.endsWith(".m4v")) return "video/mp4";
                   if (l.endsWith(".webm")) return "video/webm";
+                  if (l.endsWith(".mkv")) return "video/x-matroska";
+                  if (l.endsWith(".mov")) return "video/quicktime";
                   if (l.endsWith(".srt") || l.endsWith(".vtt") || l.endsWith(".lrc") || l.endsWith(".txt")) {
                       return "text/plain; charset=utf-8";
                   }
