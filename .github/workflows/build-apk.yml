@@ -638,24 +638,42 @@ jobs:
                   return "application/octet-stream";
               }
 
+              private Intent buildFolderPickerIntent() {
+                  Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                  intent.addFlags(
+                          Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                  | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                  | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                                  | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                  );
+                  intent.putExtra("android.content.extra.SHOW_ADVANCED", true);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      try {
+                          Uri initialUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload");
+                          intent.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, initialUri);
+                      } catch (Exception ignored) {}
+                  }
+                  return intent;
+              }
+
               public void openFolderPickerNative() {
                   runOnUiThread(() -> {
                       try {
-                          if (folderLauncher == null) {
-                              notifyWebStatus("目录选择器尚未初始化", "err");
-                              return;
-                          }
-                          Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                          intent.addFlags(
-                                  Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                          | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                                          | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                                          | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                          );
+                          Intent intent = buildFolderPickerIntent();
                           notifyWebStatus("正在打开系统目录选择器...", "");
-                          folderLauncher.launch(intent);
-                      } catch (Exception e) {
-                          notifyWebStatus("打开目录选择器失败:" + e.getMessage(), "err");
+                          if (folderLauncher != null) {
+                              folderLauncher.launch(intent);
+                          } else {
+                              startActivityForResult(intent, REQUEST_CODE_PICK_FOLDER);
+                          }
+                      } catch (Exception e1) {
+                          try {
+                              Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                              fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                              startActivityForResult(fallback, REQUEST_CODE_PICK_FOLDER);
+                          } catch (Exception e2) {
+                              notifyWebStatus("打开目录选择器失败:" + e2.getMessage(), "err");
+                          }
                       }
                   });
               }
@@ -689,7 +707,7 @@ jobs:
               private void collectAndSendTree(Uri treeUri) {
                   try {
                       DocumentFile root = DocumentFile.fromTreeUri(this, treeUri);
-                      if (root == null || !root.isDirectory()) {
+                      if (root == null) {
                           notifyWebStatus("无法访问该目录(root null)", "err");
                           return;
                       }
