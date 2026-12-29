@@ -49,6 +49,8 @@
     .pl-item.active { background: var(--primary-soft); border-color: var(--primary); }
     .pl-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .pl-path { font-size: 11px; color: var(--muted); }
+    .pl-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .move-btn { padding: 2px 6px; font-size: 11px; line-height: 1.2; }
     .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); flex-shrink: 0; }
     .badge.ok { color: var(--ok); border-color: var(--ok); }
     .list { max-height: 30vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
@@ -67,9 +69,7 @@
     <div class="brand">🎧 听力复读机</div>
     <div style="display:flex;gap:6px">
       <input type="file" id="dirInput" webkitdirectory directory multiple hidden />
-      <input type="file" id="filesInput" multiple hidden />
       <button class="btn btn-primary" onclick="openFolderPicker()">📁 选文件夹</button>
-      <button class="btn" onclick="filesInput.click()">📄 选文件</button>
       <button class="btn" onclick="toggleTheme()">🌙</button>
     </div>
   </header>
@@ -78,7 +78,7 @@
     <div class="card media-stage">
       <video id="player" playsinline preload="metadata"></video>
       <div class="blind-overlay" id="blindOverlay"><div>🎧</div><div>盲听模式</div></div>
-      <div class="sub-overlay" id="subOverlay">点击「📁 选文件夹」或「📄 选文件」创建列表（自动匹配字幕与保存进度）</div>
+      <div class="sub-overlay" id="subOverlay">点击「📁 选文件夹」创建列表（自动匹配字幕与保存进度）</div>
     </div>
 
     <div class="card wave-box">
@@ -110,6 +110,15 @@
             <option value="1.5">1.5x</option>
             <option value="2">2.0x</option>
           </select>
+          <select id="sleepSelect" onchange="setSleepTimer(parseInt(this.value, 10))">
+            <option value="0" selected>定时: 关</option>
+            <option value="15">定时 15 分</option>
+            <option value="30">定时 30 分</option>
+            <option value="45">定时 45 分</option>
+            <option value="60">定时 60 分</option>
+            <option value="90">定时 90 分</option>
+          </select>
+          <span id="sleepCountdown" style="font-size:11px;color:var(--muted)"></span>
         </div>
         <div style="display:flex;gap:6px">
           <button class="btn" id="wakeBtn" onclick="toggleWakeLock()">☀️ 防休眠</button>
@@ -146,7 +155,7 @@
           <button class="btn" style="padding:3px 8px;font-size:11px" onclick="playTrack(trackIdx + 1)">下一集</button>
         </div>
       </div>
-      <div class="status-bar" id="importStatus">状态：等待导入文件夹或文件</div>
+      <div class="status-bar" id="importStatus">状态：等待选择文件夹</div>
       <div class="playlist" id="playlistEl"></div>
     </div>
 
@@ -174,6 +183,8 @@
     const trackModeBtn = document.getElementById('trackModeBtn');
     const mergeBtn = document.getElementById('mergeBtn');
     const vadBtn = document.getElementById('vadBtn');
+    const sleepSelect = document.getElementById('sleepSelect');
+    const sleepCountdown = document.getElementById('sleepCountdown');
     const toastEl = document.getElementById('toast');
     const importStatusEl = document.getElementById('importStatus');
 
@@ -185,7 +196,7 @@
     let currentListName = '';
     let trackIdx = -1;
     let playSeq = 0;
-    let rawSentences = [{ start: 0, end: 9999, text: '导入文件夹或文件后自动匹配字幕' }];
+    let rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」创建列表（自动匹配字幕与保存进度）' }];
     let unmergedRawSentences = rawSentences.slice();
     let sentences = rawSentences.slice();
     let hasSubtitles = false;
@@ -196,6 +207,8 @@
     let vadSnappedForTrack = false;
     let seekLockUntil = 0;
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
+    let sleepEndTs = 0;
+    let sleepInterval = null;
     const peaks = Array.from({ length: 100 }, () => Math.random() * 0.75 + 0.15);
 
     let toastTimer = null;
@@ -218,6 +231,44 @@
     const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
+
+    function formatSleepRemain(ms) {
+      const totalSec = Math.max(0, Math.ceil(ms / 1000));
+      const m = Math.floor(totalSec / 60);
+      const s = totalSec % 60;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    function setSleepTimer(minutes) {
+      if (sleepInterval) { clearInterval(sleepInterval); sleepInterval = null; }
+      const mins = Number(minutes) || 0;
+      if (mins <= 0) {
+        sleepEndTs = 0;
+        sleepSelect.value = '0';
+        sleepCountdown.textContent = '';
+        return;
+      }
+      sleepEndTs = Date.now() + mins * 60 * 1000;
+      const tick = () => {
+        const remain = sleepEndTs - Date.now();
+        if (remain <= 0) {
+          clearInterval(sleepInterval);
+          sleepInterval = null;
+          sleepEndTs = 0;
+          sleepSelect.value = '0';
+          sleepCountdown.textContent = '';
+          player.pause();
+          saveProgressNow();
+          persistAll();
+          showToast('定时播放结束，已暂停');
+          return;
+        }
+        sleepCountdown.textContent = `剩 ${formatSleepRemain(remain)}`;
+      };
+      tick();
+      sleepInterval = setInterval(tick, 1000);
+      showToast(`已设置 ${mins} 分钟后自动暂停`);
+    }
 
     function resolveTrackUrl(item) {
       if (!item) return '';
@@ -664,7 +715,7 @@
         if (first?.file || first?.url) playTrack(startIdx, first?.lastPos || 0, false);
       } else {
         hasSubtitles = false;
-        rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」或「📄 选文件」创建列表' }];
+        rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」创建列表' }];
         unmergedRawSentences = rawSentences.map(x => ({ ...x }));
         rebuildSentencesFromRaw();
         matchInfo.textContent = '字幕: 无';
@@ -686,6 +737,22 @@
       persistAll();
     }
 
+    function moveTrack(fromIdx, delta) {
+      const pl = playlists[currentListName];
+      if (!pl || !Array.isArray(pl.tracks)) return;
+      const toIdx = fromIdx + delta;
+      if (fromIdx < 0 || fromIdx >= pl.tracks.length || toIdx < 0 || toIdx >= pl.tracks.length) return;
+      const arr = pl.tracks;
+      const [moved] = arr.splice(fromIdx, 1);
+      arr.splice(toIdx, 0, moved);
+      if (trackIdx === fromIdx) trackIdx = toIdx;
+      else if (fromIdx < trackIdx && toIdx >= trackIdx) trackIdx--;
+      else if (fromIdx > trackIdx && toIdx <= trackIdx) trackIdx++;
+      pl.lastTrackIdx = Math.max(0, trackIdx);
+      renderPlaylist();
+      persistAll();
+    }
+
     function matchSubtitle(track, subFiles) {
       if (!subFiles.length) return null;
       const sameDir = subFiles.filter(s => s.dir === track.dir);
@@ -696,7 +763,7 @@
         || (subFiles.length === 1 ? subFiles[0] : null);
     }
 
-    async function ingestFiles(fileList, mode = 'dir') {
+    async function ingestFiles(fileList) {
       const files = Array.from(fileList || []);
       if (!files.length) return;
       saveProgressNow();
@@ -704,9 +771,8 @@
       for (const f of files) {
         const rel = f.webkitRelativePath || f.name;
         const parts = rel.split('/');
-        let baseName = '未命名列表', dir = '';
-        if (mode === 'dir' && parts.length > 1) { baseName = parts[0]; dir = parts.slice(1, -1).join('/'); }
-        else baseName = `手动导入_${new Date().toLocaleTimeString('zh-CN', { hour12: false }).replace(/:/g, '')}`;
+        const baseName = parts.length > 1 ? parts[0] : '导入文件夹';
+        const dir = parts.length > 1 ? parts.slice(1, -1).join('/') : '';
         if (!grouped.has(baseName)) grouped.set(baseName, []);
         grouped.get(baseName).push({ file: f, rel, dir });
       }
@@ -739,8 +805,7 @@
       await persistAll();
     }
 
-    dirInput.onchange = (e) => { ingestFiles(e.target.files, 'dir'); e.target.value = ''; };
-    filesInput.onchange = (e) => { ingestFiles(e.target.files, 'files'); e.target.value = ''; };
+    dirInput.onchange = (e) => { ingestFiles(e.target.files); e.target.value = ''; };
 
     function renderPlaylist() {
       const pl = playlists[currentListName];
@@ -757,7 +822,11 @@
             <div class="pl-name">#${i + 1} ${escapeHtml(item.name)}</div>
             <div class="pl-path">${escapeHtml(item.dir || '根目录')}${item.lastPos ? ' · 已听 ' + fmt(item.lastPos) : ''}</div>
           </div>
-          <span class="badge ${(item.subtitleFile || item.subtitleText) ? 'ok' : ''}">${(item.subtitleFile || item.subtitleText) ? '字幕' : '无字幕'}</span>
+          <div class="pl-actions" onclick="event.stopPropagation()">
+            <button class="btn move-btn" ${i === 0 ? 'disabled' : ''} onclick="moveTrack(${i}, -1)">↑</button>
+            <button class="btn move-btn" ${i === pl.tracks.length - 1 ? 'disabled' : ''} onclick="moveTrack(${i}, 1)">↓</button>
+            <span class="badge ${(item.subtitleFile || item.subtitleText) ? 'ok' : ''}">${(item.subtitleFile || item.subtitleText) ? '字幕' : '无字幕'}</span>
+          </div>
         </div>`).join('');
     }
 
@@ -837,6 +906,14 @@
       applyParsedSubtitle(null, item.name, startPos);
     }
 
+    function applySpeedToPlayer(val) {
+      const rate = Number(val) || 1;
+      player.defaultPlaybackRate = rate;
+      player.playbackRate = rate;
+      speedSelect.value = String(rate);
+      speedLabel.textContent = `倍速 ${rate}x`;
+    }
+
     function playTrack(i, resumePos = 0, autoPlay = true) {
       const pl = playlists[currentListName];
       if (!pl || i < 0 || i >= pl.tracks.length) return;
@@ -852,6 +929,7 @@
         return;
       }
       const seq = ++playSeq;
+      const targetSpeed = pl.speed || Number(speedSelect.value) || 1;
       if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = ''; }
       if (item.file) {
         const url = URL.createObjectURL(item.file);
@@ -860,23 +938,26 @@
       } else {
         player.src = freshUrl;
       }
-      player.playbackRate = pl.speed || 1;
-      speedSelect.value = String(player.playbackRate);
-      speedLabel.textContent = `倍速 ${player.playbackRate}x`;
+      applySpeedToPlayer(targetSpeed);
       seekLockUntil = Date.now() + 400;
       player.load();
       player.onloadedmetadata = () => {
         if (seq !== playSeq) return;
+        applySpeedToPlayer(targetSpeed);
         if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
         if (autoPlay) {
           ensureKeepAlive();
           player.play().then(() => {
+            applySpeedToPlayer(targetSpeed);
             playBtn.textContent = '⏸';
             updateMediaSession();
           }).catch((e) => {
             setImportStatus(`自动播放受阻: ${e?.message || e}`, 'err');
           });
         }
+      };
+      player.oncanplay = () => {
+        if (seq === playSeq) applySpeedToPlayer(targetSpeed);
       };
       loadSubtitleForTrack(item, resumePos);
       renderPlaylist();
@@ -897,7 +978,7 @@
       if (!pl || trackIdx < 0 || !pl.tracks[trackIdx]) return;
       pl.tracks[trackIdx].lastPos = player.currentTime || 0;
       pl.lastTrackIdx = trackIdx;
-      pl.speed = player.playbackRate || 1;
+      pl.speed = player.playbackRate || Number(speedSelect.value) || 1;
     }
 
     function renderList() {
@@ -949,7 +1030,14 @@
     }
     function stopPrecisionLoop() { if (rafId) { cancelAnimationFrame(rafId); rafId = null; } }
 
-    player.onplay = () => { playBtn.textContent = '⏸'; ensureKeepAlive(); startPrecisionLoop(); updateMediaSession(); };
+    player.onplay = () => {
+      const targetSpeed = playlists[currentListName]?.speed || Number(speedSelect.value) || 1;
+      applySpeedToPlayer(targetSpeed);
+      playBtn.textContent = '⏸';
+      ensureKeepAlive();
+      startPrecisionLoop();
+      updateMediaSession();
+    };
     player.onpause = () => { playBtn.textContent = '▶'; stopPrecisionLoop(); saveProgressNow(); persistAll(); updateMediaSession(); };
     player.onstalled = player.onsuspend = () => { ensureKeepAlive(); updateMediaSession(); };
     player.onended = () => {
@@ -970,7 +1058,7 @@
           playTrack(trackIdx >= 0 ? trackIdx : 0, curTrack.lastPos || 0, true);
           return;
         }
-        showToast('请先导入音视频文件');
+        showToast('请先选择文件夹导入音视频');
         return;
       }
 
@@ -992,9 +1080,7 @@
     }
 
     function setSpeed(val, persist = true) {
-      player.playbackRate = val;
-      speedSelect.value = String(val);
-      speedLabel.textContent = `倍速 ${val}x`;
+      applySpeedToPlayer(val);
       if (persist && playlists[currentListName]) { playlists[currentListName].speed = val; persistAll(); }
       updateMediaSession();
     }
@@ -1176,7 +1262,7 @@
       let detail = e?.detail;
       if (typeof detail === 'string') { try { detail = JSON.parse(detail); } catch {} }
       const code = detail?.code || detail;
-      if (code) dispatchMediaKey(String(code));
+      if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }
     });
 
     document.addEventListener('visibilitychange', () => {
