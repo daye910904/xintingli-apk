@@ -145,7 +145,42 @@ jobs:
       - name: Write Native Bridge Sources
         run: |
           mkdir -p android/app/src/main/java/com/xintingli/repeater
-          rm -f android/app/src/main/java/com/xintingli/repeater/FolderPickerPlugin.java
+
+          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/FolderPickerPlugin.java
+          package com.xintingli.repeater;
+
+          import android.app.Activity;
+
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          @CapacitorPlugin(name = "FolderPicker")
+          public class FolderPickerPlugin extends Plugin {
+              @PluginMethod
+              public void pickFolder(PluginCall call) {
+                  Activity activity = getActivity();
+                  MainActivity target = MainActivity.getActiveInstance();
+                  if (target == null && activity instanceof MainActivity) {
+                      target = (MainActivity) activity;
+                  }
+                  if (target == null) {
+                      call.reject("Activity unavailable");
+                      return;
+                  }
+                  final MainActivity host = target;
+                  host.runOnUiThread(() -> {
+                      try {
+                          host.openFolderPickerNative();
+                          call.resolve();
+                      } catch (Exception e) {
+                          call.reject(e.getMessage());
+                      }
+                  });
+              }
+          }
+          EOF
 
           cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/BootReceiver.java
           package com.xintingli.repeater;
@@ -392,7 +427,6 @@ jobs:
               }
 
               public void attachActivity(MainActivity activity) {
-                  // reserved
               }
 
               public void updateState(boolean playing, String title, String artist) {
@@ -552,6 +586,7 @@ jobs:
           import android.content.Intent;
           import android.content.ServiceConnection;
           import android.content.pm.PackageManager;
+          import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
@@ -566,16 +601,30 @@ jobs:
           import androidx.activity.result.ActivityResultLauncher;
           import androidx.activity.result.contract.ActivityResultContracts;
           import androidx.core.content.ContextCompat;
+          import androidx.documentfile.provider.DocumentFile;
 
           import com.getcapacitor.BridgeActivity;
 
+          import org.json.JSONArray;
           import org.json.JSONObject;
 
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
           import java.lang.ref.WeakReference;
+          import java.net.URLDecoder;
+          import java.nio.charset.StandardCharsets;
           import java.util.ArrayList;
           import java.util.HashMap;
           import java.util.List;
+          import java.util.Locale;
           import java.util.Map;
+          import java.util.UUID;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
 
           public class MainActivity extends BridgeActivity {
               private static final long SAME_KEY_DEDUP_MS = 350L;
@@ -588,7 +637,9 @@ jobs:
               }
 
               private final Handler mainHandler = new Handler(Looper.getMainLooper());
+              private final ExecutorService ioPool = Executors.newCachedThreadPool();
               private final Map<String, Long> lastKeyTs = new HashMap<>();
+              private final ConcurrentHashMap<String, File> mediaCache = new ConcurrentHashMap<>();
 
               private PlaybackForegroundService mediaService;
               private boolean bound = false;
@@ -599,7 +650,11 @@ jobs:
               private String lastBridgeArtist = "";
               private String queuedKeyForWeb = null;
               private boolean keyFlushScheduled = false;
+              private volatile String pendingFolderName = null;
+              private volatile String pendingFolderJson = null;
+
               private ActivityResultLauncher<String> notifPermissionLauncher;
+              private ActivityResultLauncher<Intent> folderLauncher;
 
               private final ServiceConnection serviceConn = new ServiceConnection() {
                   @Override
@@ -629,6 +684,11 @@ jobs:
                           new ActivityResultContracts.RequestPermission(),
                           granted -> {}
                   );
+                  folderLauncher = registerForActivityResult(
+                          new ActivityResultContracts.StartActivityForResult(),
+                          result -> handleFolderResult(result.getResultCode(), result.getData())
+                  );
+                  registerPlugin(FolderPickerPlugin.class);
                   super.onCreate(savedInstanceState);
                   requestPostNotificationsIfNeeded();
                   registerNativeBridgeNow();
@@ -651,6 +711,7 @@ jobs:
                   super.onResume();
                   activeInstance = new WeakReference<>(this);
                   registerNativeBridgeNow();
+                  flushPendingFolderToWeb();
                   if (!bound && !binding) {
                       ensureServiceBoundOnce();
                   }
@@ -661,6 +722,124 @@ jobs:
                   super.onNewIntent(intent);
                   activeInstance = new WeakReference<>(this);
                   registerNativeBridgeNow();
+              }
+
+              public void openFolderPickerNative() {
+                  runOnUiThread(() -> {
+                      if (folderLauncher == null) return;
+                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                      intent.addFlags(
+                              Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                      | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                      | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                                      | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                      );
+                      folderLauncher.launch(intent);
+                  });
+              }
+
+              private void handleFolderResult(int resultCode, Intent data) {
+                  if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+                  Uri treeUri = data.getData();
+                  try {
+                      int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                      getContentResolver().takePersistableUriPermission(treeUri, flags);
+                  } catch (Exception ignored) {}
+                  ioPool.execute(() -> scanTree(treeUri));
+              }
+
+              private String resolveFolderName(Uri treeUri, DocumentFile root) {
+                  if (root != null && root.getName() != null && !root.getName().trim().isEmpty()) {
+                      return root.getName().trim();
+                  }
+                  try {
+                      String path = treeUri.getPath();
+                      if (path != null) {
+                          int colon = path.lastIndexOf(':');
+                          String tail = colon >= 0 ? path.substring(colon + 1) : path;
+                          if (tail.contains("/")) tail = tail.substring(tail.lastIndexOf('/') + 1);
+                          tail = URLDecoder.decode(tail, StandardCharsets.UTF_8.name()).trim();
+                          if (!tail.isEmpty()) return tail;
+                      }
+                  } catch (Exception ignored) {}
+                  return "导入文件夹";
+              }
+
+              private void scanTree(Uri treeUri) {
+                  DocumentFile root = DocumentFile.fromTreeUri(this, treeUri);
+                  if (root == null || !root.isDirectory()) return;
+                  String folderName = resolveFolderName(treeUri, root);
+                  File cacheRoot = new File(getCacheDir(), "xintingli_trees/" + UUID.randomUUID());
+                  if (!cacheRoot.exists()) cacheRoot.mkdirs();
+                  JSONArray arr = new JSONArray();
+                  collectFiles(root, "", cacheRoot, arr);
+                  pendingFolderName = folderName;
+                  pendingFolderJson = arr.toString();
+                  flushPendingFolderToWeb();
+              }
+
+              private void collectFiles(DocumentFile dir, String prefix, File cacheRoot, JSONArray out) {
+                  DocumentFile[] children = dir.listFiles();
+                  if (children == null) return;
+                  for (DocumentFile child : children) {
+                      if (child == null || child.getName() == null) continue;
+                      String name = child.getName();
+                      String rel = prefix.isEmpty() ? name : prefix + "/" + name;
+                      if (child.isDirectory()) {
+                          collectFiles(child, rel, cacheRoot, out);
+                      } else if (child.isFile() && child.length() > 0L && isSupported(name)) {
+                          try {
+                              String id = UUID.randomUUID().toString();
+                              File outFile = new File(cacheRoot, id + "_" + name.replaceAll("[/\\\\]", "_"));
+                              try (InputStream in = getContentResolver().openInputStream(child.getUri());
+                                   OutputStream os = new FileOutputStream(outFile)) {
+                                  if (in == null) continue;
+                                  byte[] buf = new byte[65536];
+                                  int n;
+                                  while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+                              }
+                              if (!outFile.exists() || outFile.length() <= 0L) continue;
+                              mediaCache.put(id, outFile);
+                              JSONObject obj = new JSONObject();
+                              obj.put("id", id);
+                              obj.put("name", name);
+                              obj.put("relPath", rel);
+                              obj.put("mime", guessMime(name));
+                              obj.put("url", Uri.fromFile(outFile).toString());
+                              out.put(obj);
+                          } catch (Exception ignored) {}
+                      }
+                  }
+              }
+
+              private boolean isSupported(String name) {
+                  String l = name.toLowerCase(Locale.ROOT);
+                  return l.matches(".*\\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v|srt|lrc|vtt|txt)$");
+              }
+
+              private String guessMime(String name) {
+                  String l = name.toLowerCase(Locale.ROOT);
+                  if (l.endsWith(".mp3")) return "audio/mpeg";
+                  if (l.endsWith(".m4a")) return "audio/mp4";
+                  if (l.endsWith(".wav")) return "audio/wav";
+                  if (l.endsWith(".ogg") || l.endsWith(".opus")) return "audio/ogg";
+                  if (l.endsWith(".flac")) return "audio/flac";
+                  if (l.endsWith(".mp4") || l.endsWith(".m4v")) return "video/mp4";
+                  if (l.endsWith(".webm")) return "video/webm";
+                  return "application/octet-stream";
+              }
+
+              private void flushPendingFolderToWeb() {
+                  String name = pendingFolderName;
+                  String json = pendingFolderJson;
+                  if (name == null || json == null) return;
+                  mainHandler.post(() -> {
+                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                      if (webView == null) return;
+                      String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
+                              + JSONObject.quote(name) + "," + JSONObject.quote(json) + ");";
+                      webView.evaluateJavascript(js, null);
+                  });
               }
 
               private void registerNativeBridgeNow() {
@@ -794,12 +973,43 @@ jobs:
                       bound = false;
                   }
                   binding = false;
+                  ioPool.shutdownNow();
                   super.onDestroy();
               }
 
               public static class NativeBridge {
                   private final MainActivity activity;
                   NativeBridge(MainActivity activity) { this.activity = activity; }
+
+                  @JavascriptInterface
+                  public void pickFolder() {
+                      activity.openFolderPickerNative();
+                  }
+
+                  @JavascriptInterface
+                  public void clearPendingFolder() {
+                      activity.pendingFolderName = null;
+                      activity.pendingFolderJson = null;
+                  }
+
+                  @JavascriptInterface
+                  public String getMediaUrl(String id) {
+                      File f = activity.mediaCache.get(id);
+                      return (f != null && f.exists()) ? Uri.fromFile(f).toString() : "";
+                  }
+
+                  @JavascriptInterface
+                  public String readTextMedia(String id) {
+                      File f = activity.mediaCache.get(id);
+                      if (f == null || !f.exists()) return "";
+                      try (FileInputStream fis = new FileInputStream(f)) {
+                          byte[] data = new byte[(int) Math.min(f.length(), 2 * 1024 * 1024)];
+                          int n = fis.read(data);
+                          return n > 0 ? new String(data, 0, n, StandardCharsets.UTF_8) : "";
+                      } catch (Exception e) {
+                          return "";
+                      }
+                  }
 
                   @JavascriptInterface
                   public void setPlaybackState(boolean playing, String title, String artist) {
@@ -824,7 +1034,7 @@ jobs:
           }
           EOF
 
-      - name: Patch Web Assets (Remove Folder Picker & Keepalive)
+      - name: Patch Web Assets (Keepalive Hook)
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -832,16 +1042,6 @@ jobs:
           if not p.exists():
               raise SystemExit(0)
           s = p.read_text(encoding="utf-8")
-          s = s.replace(
-              '<button class="btn btn-primary" onclick="openFolderPicker()">📁 选文件夹</button>',
-              '<button class="btn btn-primary" style="display:none" onclick="openFolderPicker()">📁 选文件夹</button>'
-          )
-          s = s.replace("点击「📁 选文件夹」或「📄 选文件」创建列表", "点击「📄 选文件」创建列表")
-          s = s.replace(
-              "async function openFolderPicker(retry = 0) {",
-              "async function openFolderPicker(retry = 0) { filesInput.click(); return;",
-              1
-          )
           s = s.replace(
               "if (code) dispatchMediaKey(String(code));",
               "if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }",
@@ -854,10 +1054,6 @@ jobs:
         run: |
           npx --yes @capacitor/cli@6 sync android
           ls -la android/app/src/main/assets/capacitor.config.json || true
-          echo "=== capacitor.config.json ==="
-          cat android/app/src/main/assets/capacitor.config.json || true
-          echo "=== AndroidManifest.xml (application) ==="
-          grep -n -C 5 "<application" android/app/src/main/AndroidManifest.xml || true
 
       - name: Assemble Debug APK
         working-directory: android
