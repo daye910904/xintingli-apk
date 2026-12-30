@@ -60,6 +60,12 @@
     .item-text { font-size: 14px; line-height: 1.45; }
     .masked { filter: blur(5px); }
     .hint { font-size: 11px; color: var(--muted); padding: 0 12px 10px; line-height: 1.5; }
+    .log-panel { margin-top: 4px; }
+    .log-body { max-height: 24vh; overflow-y: auto; padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.45; background: #0b1120; color: #e2e8f0; white-space: pre-wrap; word-break: break-all; }
+    .log-body.collapsed { display: none; }
+    .log-line.err { color: #f87171; }
+    .log-line.warn { color: #fbbf24; }
+    .log-line.info { color: #93c5fd; }
     .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: rgba(15,23,42,0.92); color: #fff; padding: 8px 14px; border-radius: 999px; font-size: 12px; z-index: 99; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 92vw; text-align: center; }
     .toast.show { opacity: 1; }
   </style>
@@ -162,6 +168,18 @@
     <div class="card">
       <div class="list" id="sentenceList"></div>
     </div>
+
+    <div class="card log-panel">
+      <div class="panel-head">
+        <strong>🪵 调试日志</strong>
+        <div style="display:flex;gap:6px">
+          <button class="btn" style="padding:3px 8px;font-size:11px" id="toggleLogBtn" onclick="toggleLogPanel()">展开</button>
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="copyDebugLogs()">复制</button>
+          <button class="btn btn-danger" style="padding:3px 8px;font-size:11px" onclick="clearDebugLogs()">清空</button>
+        </div>
+      </div>
+      <div class="log-body collapsed" id="debugLogBody"></div>
+    </div>
   </main>
 
   <div class="toast" id="toast"></div>
@@ -169,6 +187,7 @@
   <script>
     const DB_NAME = 'xintingli_db_v1';
     const STORE_NAME = 'playlists_store';
+    const MAX_DEBUG_LOGS = 200;
     const player = document.getElementById('player');
     const canvas = document.getElementById('waveCanvas');
     const ctx = canvas.getContext('2d');
@@ -221,21 +240,77 @@
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
     let sleepEndTs = 0;
     let sleepInterval = null;
+    const debugLogs = [];
     const peaks = Array.from({ length: 100 }, () => Math.random() * 0.75 + 0.15);
+
+    const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+    function formatLogTs(d = new Date()) {
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+    }
+
+    function renderDebugLogs() {
+      const el = document.getElementById('debugLogBody');
+      if (!el) return;
+      el.innerHTML = debugLogs.map((entry) =>
+        `<div class="log-line ${entry.level}">[${entry.ts}] [${entry.level.toUpperCase()}] ${escapeHtml(entry.msg)}</div>`
+      ).join('');
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function appendDebugLog(level, msg) {
+      const text = String(msg ?? '');
+      debugLogs.push({ ts: formatLogTs(), level, msg: text });
+      if (debugLogs.length > MAX_DEBUG_LOGS) debugLogs.shift();
+      renderDebugLogs();
+      if (level === 'err') console.error(text);
+      else if (level === 'warn') console.warn(text);
+    }
+
+    function toggleLogPanel() {
+      const el = document.getElementById('debugLogBody');
+      const btn = document.getElementById('toggleLogBtn');
+      if (!el || !btn) return;
+      const collapsed = el.classList.toggle('collapsed');
+      btn.textContent = collapsed ? '展开' : '收起';
+    }
+
+    async function copyDebugLogs() {
+      const text = debugLogs.map((e) => `[${e.ts}] [${e.level.toUpperCase()}] ${e.msg}`).join('\n');
+      if (!text) { showToast('暂无日志'); return; }
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('日志已复制');
+      } catch {
+        showToast('剪贴板不可用，可长按日志区复制');
+      }
+    }
+
+    function clearDebugLogs() {
+      debugLogs.length = 0;
+      renderDebugLogs();
+      showToast('日志已清空');
+    }
 
     let toastTimer = null;
     function setImportStatus(msg, level = '') {
       importStatusEl.textContent = '状态：' + msg;
       importStatusEl.className = 'status-bar' + (level ? ' ' + level : '');
+      appendDebugLog(level === 'err' ? 'err' : 'info', msg);
     }
     window.setImportStatus = setImportStatus;
 
     window.addEventListener('error', (e) => {
-      try { setImportStatus(`JS异常: ${e.message || e.type || 'unknown'}`, 'err'); } catch {}
+      const msg = `JS异常: ${e.message || e.type || 'unknown'} @ ${e.filename || ''}:${e.lineno || 0}`;
+      appendDebugLog('err', msg);
+      try { importStatusEl.textContent = '状态：' + msg; importStatusEl.className = 'status-bar err'; } catch {}
     });
     window.addEventListener('unhandledrejection', (e) => {
       const r = e?.reason;
-      try { setImportStatus(`Promise错误: ${r?.message || r || 'unknown'}`, 'err'); } catch {}
+      const msg = `Promise异常: ${r?.message || r || 'unknown'}`;
+      appendDebugLog('err', msg);
+      try { importStatusEl.textContent = '状态：' + msg; importStatusEl.className = 'status-bar err'; } catch {}
     });
 
     function showToast(msg, duration = 4500) {
@@ -247,15 +322,16 @@
 
     function isAbortError(e) {
       const msg = String(e?.message || e || '');
-      return e?.name === 'AbortError'
+      const hit = e?.name === 'AbortError'
         || msg.includes('interrupted by a new load request')
         || msg.includes('interrupted by a call to pause()');
+      if (hit) appendDebugLog('warn', `过滤播放中断: ${msg}`);
+      return hit;
     }
 
     const natCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
     const stripExt = (name) => name.replace(/\.[^.]+$/, '');
     const normStem = (name) => stripExt(name).toLowerCase().replace(/[\s._-]+/g, '');
-    const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
 
@@ -320,6 +396,7 @@
       const hasBridge = hasNativeBridge();
       const capPlugin = window.Capacitor?.Plugins?.FolderPicker;
       const hasCap = Boolean(capPlugin && typeof capPlugin.pickFolder === 'function');
+      appendDebugLog('info', `openFolderPicker retry=${retry} bridge=${hasBridge} cap=${hasCap}`);
 
       if (hasBridge) {
         setImportStatus('调用原生桥目录选择器...');
@@ -555,6 +632,7 @@
         persistAll();
       } catch {
         vadStatus.textContent = '解码失败';
+        appendDebugLog('warn', '静音吸附 decodeAudioData 失败');
       }
     }
 
@@ -686,7 +764,9 @@
         } else {
           setSpeed(metaSpeed, false);
         }
-      } catch {}
+      } catch (e) {
+        appendDebugLog('warn', `恢复列表失败: ${e?.message || e}`);
+      }
     }
 
     function refreshListSelect() {
@@ -979,6 +1059,7 @@
       } else {
         player.src = freshUrl;
       }
+      appendDebugLog('info', `playTrack #${i + 1} ${item.name} speed=${targetSpeed}x resume=${resumePos.toFixed(2)}`);
       applySpeedToPlayer(targetSpeed);
       seekLockUntil = Date.now() + 400;
       player.load();
@@ -1011,6 +1092,7 @@
       const err = player.error;
       const code = err ? err.code : 0;
       const src = player.currentSrc || player.src || '';
+      appendDebugLog('err', `player.onerror code=${code} retry=${netRetryCount} src=${src}`);
       if ((code === 2 || code === 3) && netRetryCount < 1 && trackIdx >= 0) {
         netRetryCount++;
         const pos = player.currentTime || 0;
@@ -1350,7 +1432,10 @@
       updateMediaSession();
       try {
         const last = window.AndroidBridge?.getLastStatus?.();
-        if (last) setImportStatus(last);
+        if (last) {
+          setImportStatus(last, 'err');
+          appendDebugLog('warn', `Native lastStatus: ${last}`);
+        }
       } catch {}
     });
   </script>
