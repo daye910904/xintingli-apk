@@ -217,6 +217,7 @@
     const dirInput = document.getElementById('dirInput');
 
     const MEDIA_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v)$/i;
+    const VIDEO_EXT = /\.(mp4|mkv|webm|mov|m4v)$/i;
     const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
     const speedSteps = [0.5, 0.75, 0.8, 0.9, 1, 1.25, 1.5, 2];
 
@@ -593,8 +594,8 @@
 
     async function snapSentencesToSilence(silent = false) {
       const track = playlists[currentListName]?.tracks[trackIdx];
-      if (!track?.file || !hasSubtitles || !rawSentences.length || !isFinite(rawSentences[0].end) || rawSentences[0].end > 9000) {
-        if (!silent) vadStatus.textContent = '无可用音频/字幕';
+      if (!track?.file || VIDEO_EXT.test(track.name || '') || !hasSubtitles || !rawSentences.length || !isFinite(rawSentences[0].end) || rawSentences[0].end > 9000) {
+        if (!silent) vadStatus.textContent = VIDEO_EXT.test(track?.name || '') ? '视频跳过吸附' : '无可用音频/字幕';
         return;
       }
       vadStatus.textContent = '吸附中...';
@@ -1091,6 +1092,8 @@
       appendDebugLog('info', `playTrack #${i + 1} ${item.name} speed=${targetSpeed}x resume=${Number(resumePos || 0).toFixed(2)}${isHealing ? ' [heal]' : ''}`);
       applySpeedToPlayer(targetSpeed);
       seekLockUntil = Date.now() + 400;
+      player.onloadedmetadata = null;
+      player.oncanplay = null;
       player.load();
       player.onloadedmetadata = () => {
         if (seq !== playSeq) return;
@@ -1124,7 +1127,7 @@
       const code = err ? err.code : 0;
       const src = player.currentSrc || player.src || '';
       appendDebugLog('err', `player.onerror code=${code} retry=${netRetryCount} src=${src}`);
-      if ((code === 2 || code === 3) && netRetryCount < 1 && trackIdx >= 0) {
+      if (code === 2 && netRetryCount < 1 && trackIdx >= 0) {
         netRetryCount++;
         const pos = sanitizeResumePos(player.currentTime || 0, player.duration);
         const wasPlaying = !player.paused;
@@ -1133,7 +1136,7 @@
       }
       netRetryCount = 0;
       resetStallBreaker();
-      const reason = code === 3 ? '解码异常(当前设备可能缺少对应音视频解码器)' : `播放错误(code=${code})`;
+      const reason = code === 3 ? '解码异常(当前 MP4 编码不受支持，请转码为 H.264+AAC)' : `播放错误(code=${code})`;
       const msg = `${reason} ${src}`;
       setImportStatus(msg, 'err');
       showToast(msg, 5000);
@@ -1195,7 +1198,7 @@
           appendDebugLog('warn', `seek 卡死自愈 target=${target.toFixed(2)} cur=${cur.toFixed(2)} -> ${healPos.toFixed(2)}`);
           playTrack(trackIdx, healPos, wasPlaying, true);
         }
-      }, 1200);
+      }, 2200);
     };
 
     let rafId = null;
@@ -1247,7 +1250,7 @@
         stallHealTimer = setTimeout(() => {
           const cur = player.currentTime || 0;
           if (!player.paused && Math.abs(cur - beforePos) < 0.15 && trackIdx >= 0) {
-            const sameSpot = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 1.5;
+            const sameSpot = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 3.0;
             if (sameSpot && stallHealCount >= 1) {
               clearHealTimers();
               player.pause();
@@ -1308,7 +1311,7 @@
           stallHealTimer = setTimeout(() => {
             const cur = player.currentTime || 0;
             if (!player.paused && Math.abs(cur - beforePos) < 0.15 && trackIdx >= 0) {
-              const sameSpot = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 1.5;
+              const sameSpot = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 3.0;
               if (sameSpot && stallHealCount >= 1) {
                 clearHealTimers();
                 player.pause();
@@ -1453,7 +1456,7 @@
         if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
       }
       const now = Date.now();
-      if (now - lastSaveTs > 3000) { lastSaveTs = now; saveProgressNow(); persistAll(); }
+      if (now - lastSaveTs > 5000) { lastSaveTs = now; saveProgressNow(); }
     };
 
     let lastRawCode = '', lastRawTs = 0;
