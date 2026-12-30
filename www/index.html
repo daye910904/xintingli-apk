@@ -237,6 +237,8 @@
     let autoVadEnabled = true;
     let vadSnappedForTrack = false;
     let seekLockUntil = 0;
+    let seekHealTimer = null;
+    let stallHealTimer = null;
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
     let sleepEndTs = 0;
     let sleepInterval = null;
@@ -807,6 +809,7 @@
         tx.objectStore(STORE_NAME).delete('pl:' + targetName);
       } catch {}
       delete playlists[targetName];
+      clearHealTimers();
       player.pause();
       if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = ''; }
       player.removeAttribute('src');
@@ -1029,6 +1032,20 @@
       speedLabel.textContent = `倍速 ${rate}x`;
     }
 
+    function clearHealTimers() {
+      clearTimeout(seekHealTimer);
+      clearTimeout(stallHealTimer);
+      seekHealTimer = null;
+      stallHealTimer = null;
+    }
+
+    function sanitizeResumePos(pos, duration) {
+      const p = Number(pos) || 0;
+      if (!isFinite(duration) || duration <= 0) return Math.max(0, p);
+      if (p >= duration - 1.2) return Math.max(0, duration - 3.5);
+      return Math.max(0, p);
+    }
+
     function playTrack(i, resumePos = 0, autoPlay = true) {
       const pl = playlists[currentListName];
       if (!pl || i < 0 || i >= pl.tracks.length) return;
@@ -1036,6 +1053,7 @@
       if (trackIdx === i && (nowPlayTs - lastPlayTrackTs) < 250) return;
       lastPlayTrackTs = nowPlayTs;
 
+      clearHealTimers();
       saveProgressNow();
       trackIdx = i;
       pl.lastTrackIdx = i;
@@ -1059,14 +1077,15 @@
       } else {
         player.src = freshUrl;
       }
-      appendDebugLog('info', `playTrack #${i + 1} ${item.name} speed=${targetSpeed}x resume=${resumePos.toFixed(2)}`);
+      appendDebugLog('info', `playTrack #${i + 1} ${item.name} speed=${targetSpeed}x resume=${Number(resumePos || 0).toFixed(2)}`);
       applySpeedToPlayer(targetSpeed);
       seekLockUntil = Date.now() + 400;
       player.load();
       player.onloadedmetadata = () => {
         if (seq !== playSeq) return;
         applySpeedToPlayer(getEffectiveSpeed());
-        if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
+        const safePos = sanitizeResumePos(resumePos, player.duration);
+        if (safePos > 0) player.currentTime = safePos;
         if (autoPlay) {
           ensureKeepAlive();
           player.play().then(() => {
@@ -1089,15 +1108,16 @@
     }
 
     player.onerror = () => {
+      clearHealTimers();
       const err = player.error;
       const code = err ? err.code : 0;
       const src = player.currentSrc || player.src || '';
       appendDebugLog('err', `player.onerror code=${code} retry=${netRetryCount} src=${src}`);
       if ((code === 2 || code === 3) && netRetryCount < 1 && trackIdx >= 0) {
         netRetryCount++;
-        const pos = player.currentTime || 0;
+        const pos = sanitizeResumePos(player.currentTime || 0, player.duration);
         const wasPlaying = !player.paused;
-        setTimeout(() => playTrack(trackIdx, pos, wasPlaying), 220);
+        setTimeout(() => playTrack(trackIdx, pos, wasPlaying), 260);
         return;
       }
       netRetryCount = 0;
@@ -1109,8 +1129,14 @@
     };
 
     player.onplaying = () => {
+      clearHealTimers();
       netRetryCount = 0;
       applySpeedToPlayer(getEffectiveSpeed());
+      appendDebugLog('info', `playing #${trackIdx + 1} rate=${player.playbackRate} pos=${(player.currentTime || 0).toFixed(2)}`);
+    };
+
+    player.onwaiting = () => {
+      appendDebugLog('warn', `waiting #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)} ready=${player.readyState}`);
     };
 
     function saveProgressNow() {
@@ -1141,9 +1167,22 @@
     }
 
     canvas.onclick = (e) => {
-      if (!player.duration) return;
+      if (!player.duration || trackIdx < 0) return;
       const r = canvas.getBoundingClientRect();
-      player.currentTime = ((e.clientX - r.left) / r.width) * player.duration;
+      const target = Math.max(0, Math.min(player.duration, ((e.clientX - r.left) / r.width) * player.duration));
+      seekLockUntil = Date.now() + 350;
+      player.currentTime = target;
+      const wasPlaying = !player.paused;
+      clearTimeout(seekHealTimer);
+      seekHealTimer = setTimeout(() => {
+        const cur = player.currentTime || 0;
+        const nearEnd = isFinite(player.duration) && player.duration > 0 && cur >= player.duration - 0.8;
+        if (trackIdx >= 0 && (Math.abs(cur - target) > 2.5 || (nearEnd && wasPlaying)) && (player.readyState < 2 || player.error || nearEnd)) {
+          const healPos = sanitizeResumePos(target, player.duration);
+          appendDebugLog('warn', `seek 卡死自愈 target=${target.toFixed(2)} cur=${cur.toFixed(2)} -> ${healPos.toFixed(2)}`);
+          playTrack(trackIdx, healPos, wasPlaying);
+        }
+      }, 1200);
     };
 
     let rafId = null;
@@ -1177,9 +1216,33 @@
       startPrecisionLoop();
       updateMediaSession();
     };
-    player.onpause = () => { playBtn.textContent = '▶'; stopPrecisionLoop(); saveProgressNow(); persistAll(); updateMediaSession(); };
-    player.onstalled = player.onsuspend = () => { ensureKeepAlive(); updateMediaSession(); };
+    player.onpause = () => {
+      clearTimeout(stallHealTimer);
+      playBtn.textContent = '▶';
+      stopPrecisionLoop();
+      saveProgressNow();
+      persistAll();
+      updateMediaSession();
+    };
+    player.onstalled = player.onsuspend = () => {
+      ensureKeepAlive();
+      updateMediaSession();
+      appendDebugLog('warn', `stalled/suspend #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)}`);
+      clearTimeout(stallHealTimer);
+      if (!player.paused && trackIdx >= 0) {
+        const beforePos = player.currentTime || 0;
+        stallHealTimer = setTimeout(() => {
+          if (!player.paused && Math.abs((player.currentTime || 0) - beforePos) < 0.15 && netRetryCount < 1) {
+            netRetryCount++;
+            const healPos = sanitizeResumePos(beforePos, player.duration);
+            appendDebugLog('warn', `stalled 自愈重播 -> ${healPos.toFixed(2)}`);
+            playTrack(trackIdx, healPos, true);
+          }
+        }, 1800);
+      }
+    };
     player.onended = () => {
+      clearHealTimers();
       stopPrecisionLoop();
       const pl = playlists[currentListName];
       if (!pl || !pl.tracks.length) { playBtn.textContent = '▶'; return; }
@@ -1202,13 +1265,28 @@
       }
 
       if (player.error) {
-        playTrack(trackIdx >= 0 ? trackIdx : 0, player.currentTime || 0, true);
+        playTrack(trackIdx >= 0 ? trackIdx : 0, sanitizeResumePos(player.currentTime || 0, player.duration), true);
         return;
       }
 
       if (player.paused) {
+        const beforePos = player.currentTime || 0;
+        const nearEnd = isFinite(player.duration) && player.duration > 0 && beforePos >= player.duration - 1.2;
+        if (nearEnd && trackIdx >= 0) {
+          playTrack(trackIdx, 0, true);
+          return;
+        }
         ensureKeepAlive();
-        player.play().catch((e) => {
+        player.play().then(() => {
+          clearTimeout(stallHealTimer);
+          stallHealTimer = setTimeout(() => {
+            if (!player.paused && Math.abs((player.currentTime || 0) - beforePos) < 0.15 && trackIdx >= 0) {
+              const healPos = sanitizeResumePos(beforePos, player.duration);
+              appendDebugLog('warn', `假播放恢复 -> ${healPos.toFixed(2)}`);
+              playTrack(trackIdx, healPos, true);
+            }
+          }, 1500);
+        }).catch((e) => {
           if (isAbortError(e)) return;
           const msg = `播放失败: ${e?.message || e}`;
           setImportStatus(msg, 'err');
