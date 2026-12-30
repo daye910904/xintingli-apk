@@ -965,6 +965,7 @@ jobs:
                   Map<String, String> respHeaders = new HashMap<>();
                   respHeaders.put("Accept-Ranges", "bytes");
                   respHeaders.put("Access-Control-Allow-Origin", "*");
+                  respHeaders.put("Cache-Control", "no-store");
 
                   long start = 0L;
                   long end = totalLen - 1L;
@@ -984,7 +985,9 @@ jobs:
                                   end = totalLen - 1L;
                               } else {
                                   start = sPart.isEmpty() ? 0L : Long.parseLong(sPart);
-                                  end = ePart.isEmpty() ? (totalLen - 1L) : Math.min(totalLen - 1L, Long.parseLong(ePart));
+                                  end = ePart.isEmpty()
+                                          ? (totalLen - 1L)
+                                          : Math.min(totalLen - 1L, Long.parseLong(ePart));
                               }
                           }
                       } catch (NumberFormatException ignored) {
@@ -994,7 +997,10 @@ jobs:
 
                       if (start >= totalLen || start > end) {
                           respHeaders.put("Content-Range", "bytes */" + totalLen);
-                          return new WebResourceResponse(mime, null, 416, "Range Not Satisfiable", respHeaders, new ByteArrayInputStream(new byte[0]));
+                          return new WebResourceResponse(
+                                  mime, null, 416, "Range Not Satisfiable",
+                                  respHeaders, new ByteArrayInputStream(new byte[0])
+                          );
                       }
                       statusCode = 206;
                       reason = "Partial Content";
@@ -1005,43 +1011,66 @@ jobs:
                   respHeaders.put("Content-Length", String.valueOf(contentLen));
 
                   if ("HEAD".equalsIgnoreCase(request.getMethod())) {
-                      return new WebResourceResponse(mime, null, statusCode, reason, respHeaders, new ByteArrayInputStream(new byte[0]));
+                      return new WebResourceResponse(
+                              mime, null, statusCode, reason,
+                              respHeaders, new ByteArrayInputStream(new byte[0])
+                      );
                   }
 
                   try {
-                      RandomAccessFile raf = new RandomAccessFile(target, "r");
+                      final RandomAccessFile raf = new RandomAccessFile(target, "r");
                       raf.seek(start);
                       final long remaining = contentLen;
                       InputStream rangeStream = new InputStream() {
                           private long left = remaining;
+                          private boolean closed = false;
                           private final Object lock = new Object();
 
                           @Override
                           public int read() throws IOException {
                               synchronized (lock) {
-                                  if (left <= 0L) return -1;
-                                  int b = raf.read();
-                                  if (b != -1) left--;
-                                  return b;
+                                  if (closed || left <= 0L) return -1;
+                                  try {
+                                      int b = raf.read();
+                                      if (b != -1) left--;
+                                      return b;
+                                  } catch (IOException e) {
+                                      closeQuietly();
+                                      return -1;
+                                  }
                               }
                           }
 
                           @Override
                           public int read(byte[] b, int off, int len) throws IOException {
                               synchronized (lock) {
-                                  if (left <= 0L) return -1;
+                                  if (closed || left <= 0L) return -1;
+                                  if (b == null) throw new NullPointerException();
+                                  if (off < 0 || len < 0 || off + len > b.length) throw new IndexOutOfBoundsException();
+                                  if (len == 0) return 0;
                                   int toRead = (int) Math.min(len, left);
-                                  int n = raf.read(b, off, toRead);
-                                  if (n > 0) left -= n;
-                                  return n;
+                                  try {
+                                      int n = raf.read(b, off, toRead);
+                                      if (n > 0) left -= n;
+                                      return n;
+                                  } catch (IOException e) {
+                                      closeQuietly();
+                                      return -1;
+                                  }
                               }
                           }
 
+                          private void closeQuietly() {
+                              if (closed) return;
+                              closed = true;
+                              left = 0L;
+                              try { raf.close(); } catch (IOException ignored) {}
+                          }
+
                           @Override
-                          public void close() throws IOException {
+                          public void close() {
                               synchronized (lock) {
-                                  left = 0L;
-                                  raf.close();
+                                  closeQuietly();
                               }
                           }
                       };
