@@ -227,6 +227,8 @@
     let lastPlayTrackTs = 0;
     let currentSpeed = 1;
     let netRetryCount = 0;
+    let lastStallHealPos = -1;
+    let stallHealCount = 0;
     let rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」创建列表（自动匹配字幕与保存进度）' }];
     let unmergedRawSentences = rawSentences.slice();
     let sentences = rawSentences.slice();
@@ -810,6 +812,7 @@
       } catch {}
       delete playlists[targetName];
       clearHealTimers();
+      resetStallBreaker();
       player.pause();
       if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = ''; }
       player.removeAttribute('src');
@@ -1039,6 +1042,11 @@
       stallHealTimer = null;
     }
 
+    function resetStallBreaker() {
+      lastStallHealPos = -1;
+      stallHealCount = 0;
+    }
+
     function sanitizeResumePos(pos, duration) {
       const p = Number(pos) || 0;
       if (!isFinite(duration) || duration <= 0) return Math.max(0, p);
@@ -1046,14 +1054,17 @@
       return Math.max(0, p);
     }
 
-    function playTrack(i, resumePos = 0, autoPlay = true) {
+    function playTrack(i, resumePos = 0, autoPlay = true, isHealing = false) {
       const pl = playlists[currentListName];
       if (!pl || i < 0 || i >= pl.tracks.length) return;
       const nowPlayTs = Date.now();
-      if (trackIdx === i && (nowPlayTs - lastPlayTrackTs) < 250) return;
+      if (!isHealing && trackIdx === i && (nowPlayTs - lastPlayTrackTs) < 250) return;
       lastPlayTrackTs = nowPlayTs;
 
       clearHealTimers();
+      if (!isHealing || trackIdx !== i) {
+        resetStallBreaker();
+      }
       saveProgressNow();
       trackIdx = i;
       pl.lastTrackIdx = i;
@@ -1066,7 +1077,7 @@
         return;
       }
       const seq = ++playSeq;
-      netRetryCount = 0;
+      if (!isHealing) netRetryCount = 0;
       const targetSpeed = getEffectiveSpeed();
       pl.speed = targetSpeed;
       if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = ''; }
@@ -1077,7 +1088,7 @@
       } else {
         player.src = freshUrl;
       }
-      appendDebugLog('info', `playTrack #${i + 1} ${item.name} speed=${targetSpeed}x resume=${Number(resumePos || 0).toFixed(2)}`);
+      appendDebugLog('info', `playTrack #${i + 1} ${item.name} speed=${targetSpeed}x resume=${Number(resumePos || 0).toFixed(2)}${isHealing ? ' [heal]' : ''}`);
       applySpeedToPlayer(targetSpeed);
       seekLockUntil = Date.now() + 400;
       player.load();
@@ -1117,10 +1128,11 @@
         netRetryCount++;
         const pos = sanitizeResumePos(player.currentTime || 0, player.duration);
         const wasPlaying = !player.paused;
-        setTimeout(() => playTrack(trackIdx, pos, wasPlaying), 260);
+        setTimeout(() => playTrack(trackIdx, pos, wasPlaying, true), 260);
         return;
       }
       netRetryCount = 0;
+      resetStallBreaker();
       const reason = code === 3 ? '解码异常(当前设备可能缺少对应音视频解码器)' : `播放错误(code=${code})`;
       const msg = `${reason} ${src}`;
       setImportStatus(msg, 'err');
@@ -1171,6 +1183,7 @@
       const r = canvas.getBoundingClientRect();
       const target = Math.max(0, Math.min(player.duration, ((e.clientX - r.left) / r.width) * player.duration));
       seekLockUntil = Date.now() + 350;
+      resetStallBreaker();
       player.currentTime = target;
       const wasPlaying = !player.paused;
       clearTimeout(seekHealTimer);
@@ -1180,7 +1193,7 @@
         if (trackIdx >= 0 && (Math.abs(cur - target) > 2.5 || (nearEnd && wasPlaying)) && (player.readyState < 2 || player.error || nearEnd)) {
           const healPos = sanitizeResumePos(target, player.duration);
           appendDebugLog('warn', `seek 卡死自愈 target=${target.toFixed(2)} cur=${cur.toFixed(2)} -> ${healPos.toFixed(2)}`);
-          playTrack(trackIdx, healPos, wasPlaying);
+          playTrack(trackIdx, healPos, wasPlaying, true);
         }
       }, 1200);
     };
@@ -1232,17 +1245,28 @@
       if (!player.paused && trackIdx >= 0) {
         const beforePos = player.currentTime || 0;
         stallHealTimer = setTimeout(() => {
-          if (!player.paused && Math.abs((player.currentTime || 0) - beforePos) < 0.15 && netRetryCount < 1) {
-            netRetryCount++;
-            const healPos = sanitizeResumePos(beforePos, player.duration);
-            appendDebugLog('warn', `stalled 自愈重播 -> ${healPos.toFixed(2)}`);
-            playTrack(trackIdx, healPos, true);
+          const cur = player.currentTime || 0;
+          if (!player.paused && Math.abs(cur - beforePos) < 0.15 && trackIdx >= 0) {
+            const sameSpot = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 1.5;
+            if (sameSpot && stallHealCount >= 1) {
+              clearHealTimers();
+              player.pause();
+              setImportStatus(`位置 ${fmt(cur)} 多次缓冲卡死，已停止自愈`, 'err');
+              showToast('该位置多次缓冲卡死，已停止自动重播', 5000);
+              return;
+            }
+            stallHealCount = sameSpot ? stallHealCount + 1 : 1;
+            lastStallHealPos = cur;
+            const healPos = sanitizeResumePos(cur, player.duration);
+            appendDebugLog('warn', `stalled 自愈重播 #${stallHealCount} -> ${healPos.toFixed(2)}`);
+            playTrack(trackIdx, healPos, true, true);
           }
         }, 1800);
       }
     };
     player.onended = () => {
       clearHealTimers();
+      resetStallBreaker();
       stopPrecisionLoop();
       const pl = playlists[currentListName];
       if (!pl || !pl.tracks.length) { playBtn.textContent = '▶'; return; }
@@ -1265,6 +1289,7 @@
       }
 
       if (player.error) {
+        resetStallBreaker();
         playTrack(trackIdx >= 0 ? trackIdx : 0, sanitizeResumePos(player.currentTime || 0, player.duration), true);
         return;
       }
@@ -1273,6 +1298,7 @@
         const beforePos = player.currentTime || 0;
         const nearEnd = isFinite(player.duration) && player.duration > 0 && beforePos >= player.duration - 1.2;
         if (nearEnd && trackIdx >= 0) {
+          resetStallBreaker();
           playTrack(trackIdx, 0, true);
           return;
         }
@@ -1280,10 +1306,20 @@
         player.play().then(() => {
           clearTimeout(stallHealTimer);
           stallHealTimer = setTimeout(() => {
-            if (!player.paused && Math.abs((player.currentTime || 0) - beforePos) < 0.15 && trackIdx >= 0) {
-              const healPos = sanitizeResumePos(beforePos, player.duration);
-              appendDebugLog('warn', `假播放恢复 -> ${healPos.toFixed(2)}`);
-              playTrack(trackIdx, healPos, true);
+            const cur = player.currentTime || 0;
+            if (!player.paused && Math.abs(cur - beforePos) < 0.15 && trackIdx >= 0) {
+              const sameSpot = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 1.5;
+              if (sameSpot && stallHealCount >= 1) {
+                clearHealTimers();
+                player.pause();
+                setImportStatus(`位置 ${fmt(cur)} 多次假播放，已停止自愈`, 'err');
+                return;
+              }
+              stallHealCount = sameSpot ? stallHealCount + 1 : 1;
+              lastStallHealPos = cur;
+              const healPos = sanitizeResumePos(cur, player.duration);
+              appendDebugLog('warn', `假播放恢复 #${stallHealCount} -> ${healPos.toFixed(2)}`);
+              playTrack(trackIdx, healPos, true, true);
             }
           }, 1500);
         }).catch((e) => {
@@ -1318,6 +1354,7 @@
       if (!player.src) return;
       const dur = isFinite(player.duration) && player.duration > 0 ? player.duration : Infinity;
       seekLockUntil = Date.now() + 260;
+      resetStallBreaker();
       player.currentTime = Math.max(0, Math.min(dur, (player.currentTime || 0) + deltaSec));
     }
 
@@ -1345,6 +1382,7 @@
       if (!Array.isArray(sentences) || i < 0 || i >= sentences.length) return;
       idx = i;
       seekLockUntil = Date.now() + 280;
+      resetStallBreaker();
       const s = sentences[idx];
       if (player.src && s && isFinite(s.start)) {
         const target = Math.max(0, s.start - (repeatSentence ? (timingCfg.startPad || 0) : 0));
