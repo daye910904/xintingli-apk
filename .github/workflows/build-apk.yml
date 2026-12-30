@@ -786,6 +786,13 @@ jobs:
                           folderLauncher.launch(intent);
                       } catch (Exception e) {
                           lastStatusMsg = "拉起目录选择器失败: " + e.getMessage();
+                          WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+                          if (wv != null) {
+                              wv.evaluateJavascript(
+                                      "window.setImportStatus && window.setImportStatus(" + JSONObject.quote(lastStatusMsg) + ", 'err');",
+                                      null
+                              );
+                          }
                       }
                   });
               }
@@ -1295,6 +1302,8 @@ jobs:
           new_hook = "if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }"
           if old_hook in s and new_hook not in s:
               s = s.replace(old_hook, new_hook, 1)
+          elif new_hook not in s:
+              print("::warning::Patch Web Assets anchor not found, skipped")
 
           p.write_text(s, encoding="utf-8")
           PY
@@ -1306,9 +1315,9 @@ jobs:
 
       - name: Assemble Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --offline || ./gradlew assembleDebug --refresh-dependencies
+        run: ./gradlew assembleDebug --offline --stacktrace || ./gradlew assembleDebug --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
-          name: xintingli-repeater-debug-apk
+          name: xintingli-repeater-debug-apk-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
