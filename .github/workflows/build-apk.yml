@@ -33,10 +33,10 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.npm
-          key: ${{ runner.os }}-cap6-gradle-v8-${{ hashFiles('package-lock.json', 'package.json', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-cap6-gradle-v9-${{ hashFiles('package-lock.json', 'package.json', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
+            ${{ runner.os }}-cap6-gradle-v9-
             ${{ runner.os }}-cap6-gradle-v8-
-            ${{ runner.os }}-cap6-gradle-v7-
             ${{ runner.os }}-cap6-gradle-
 
       - name: Bootstrap Capacitor Android
@@ -682,6 +682,7 @@ jobs:
               private boolean keyFlushScheduled = false;
               private volatile String pendingFolderName = null;
               private volatile String pendingFolderJson = null;
+              private volatile String lastStatusMsg = "";
               private File cacheBaseDir;
 
               private ActivityResultLauncher<String> notifPermissionLauncher;
@@ -724,8 +725,14 @@ jobs:
                   registerPlugin(FolderPickerPlugin.class);
                   super.onCreate(savedInstanceState);
                   requestPostNotificationsIfNeeded();
-                  registerNativeBridgeNow();
+                  scheduleBridgeAttach();
                   mainHandler.postDelayed(this::ensureServiceBoundOnce, 600);
+              }
+
+              private void scheduleBridgeAttach() {
+                  registerNativeBridgeNow();
+                  mainHandler.postDelayed(this::registerNativeBridgeNow, 250);
+                  mainHandler.postDelayed(this::registerNativeBridgeNow, 900);
               }
 
               private void requestPostNotificationsIfNeeded() {
@@ -740,10 +747,17 @@ jobs:
               }
 
               @Override
+              public void onStart() {
+                  super.onStart();
+                  activeInstance = new WeakReference<>(this);
+                  scheduleBridgeAttach();
+              }
+
+              @Override
               public void onResume() {
                   super.onResume();
                   activeInstance = new WeakReference<>(this);
-                  registerNativeBridgeNow();
+                  scheduleBridgeAttach();
                   flushPendingFolderToWeb();
                   if (!bound && !binding) {
                       ensureServiceBoundOnce();
@@ -754,20 +768,25 @@ jobs:
               protected void onNewIntent(Intent intent) {
                   super.onNewIntent(intent);
                   activeInstance = new WeakReference<>(this);
-                  registerNativeBridgeNow();
+                  scheduleBridgeAttach();
               }
 
               public void openFolderPickerNative() {
                   runOnUiThread(() -> {
-                      if (folderLauncher == null) return;
+                      if (folderLauncher == null) {
+                          lastStatusMsg = "folderLauncher 未初始化";
+                          return;
+                      }
                       Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                       intent.addFlags(
                               Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                      | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                                       | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                                      | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                       );
-                      folderLauncher.launch(intent);
+                      try {
+                          folderLauncher.launch(intent);
+                      } catch (Exception e) {
+                          lastStatusMsg = "拉起目录选择器失败: " + e.getMessage();
+                      }
                   });
               }
 
@@ -776,6 +795,7 @@ jobs:
                   Uri treeUri = data.getData();
                   try {
                       int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                      if (flags == 0) flags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
                       getContentResolver().takePersistableUriPermission(treeUri, flags);
                   } catch (Exception ignored) {}
                   ioPool.execute(() -> scanTree(treeUri));
@@ -1210,6 +1230,11 @@ jobs:
                   }
 
                   @JavascriptInterface
+                  public String getLastStatus() {
+                      return activity.lastStatusMsg;
+                  }
+
+                  @JavascriptInterface
                   public void clearPendingFolder() {
                       activity.pendingFolderName = null;
                       activity.pendingFolderJson = null;
@@ -1270,68 +1295,6 @@ jobs:
           new_hook = "if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }"
           if old_hook in s and new_hook not in s:
               s = s.replace(old_hook, new_hook, 1)
-
-          old_play_catch = """          player.play().then(() => {
-            applySpeedToPlayer(targetSpeed);
-            playBtn.textContent = '⏸';
-            updateMediaSession();
-          }).catch((e) => {
-            setImportStatus(`自动播放受阻: ${e?.message || e}`, 'err');
-          });"""
-          new_play_catch = """          player.play().then(() => {
-            if (seq !== playSeq) return;
-            applySpeedToPlayer(targetSpeed);
-            playBtn.textContent = '⏸';
-            updateMediaSession();
-          }).catch((e) => {
-            if (seq !== playSeq) return;
-            const msg = String(e?.message || e || '');
-            if (e?.name === 'AbortError' || msg.includes('interrupted by a new load request')) return;
-            setImportStatus(`自动播放受阻: ${msg}`, 'err');
-          });"""
-          if old_play_catch in s:
-              s = s.replace(old_play_catch, new_play_catch, 1)
-
-          guard_anchor = "      const seq = ++playSeq;"
-          guard_code = (
-              "      const nowPlayTs = Date.now();\n"
-              "      if (trackIdx === i && window._lastPlayTrackTs && (nowPlayTs - window._lastPlayTrackTs) < 250) return;\n"
-              "      window._lastPlayTrackTs = nowPlayTs;\n"
-              "      try { player.pause(); } catch {}\n"
-              "      const seq = ++playSeq;"
-          )
-          if guard_anchor in s and "_lastPlayTrackTs" not in s:
-              s = s.replace(guard_anchor, guard_code, 1)
-
-          marker = "player.onerror = () => {"
-          retry_block = (
-              "let netRetryCount = 0;\n"
-              "    player.onerror = () => {\n"
-              "      const err = player.error;\n"
-              "      const code = err ? err.code : 0;\n"
-              "      const src = player.currentSrc || player.src || '';\n"
-              "      if ((code === 2 || code === 3) && netRetryCount < 1 && trackIdx >= 0) {\n"
-              "        netRetryCount++;\n"
-              "        const pos = player.currentTime || 0;\n"
-              "        const wasPlaying = !player.paused;\n"
-              "        setTimeout(() => playTrack(trackIdx, pos, wasPlaying), 220);\n"
-              "        return;\n"
-              "      }\n"
-              "      netRetryCount = 0;\n"
-              "      const reason = code === 3 ? '解码异常(当前设备可能缺少对应音视频解码器)' : `播放错误(code=${code})`;\n"
-              "      const msg = `${reason} ${src}`;\n"
-              "      setImportStatus(msg, 'err');\n"
-              "      showToast(msg, 5000);\n"
-              "      playBtn.textContent = '▶';\n"
-              "    };\n"
-              "    player.onplaying = () => { netRetryCount = 0; };"
-          )
-          if marker in s and "netRetryCount" not in s:
-              start = s.index(marker)
-              end_marker = "playBtn.textContent = '▶';\n    };"
-              if end_marker in s[start:]:
-                  end = start + s[start:].index(end_marker) + len(end_marker)
-                  s = s[:start] + retry_block + s[end:]
 
           p.write_text(s, encoding="utf-8")
           PY
