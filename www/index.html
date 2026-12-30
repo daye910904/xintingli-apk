@@ -196,6 +196,9 @@
     let currentListName = '';
     let trackIdx = -1;
     let playSeq = 0;
+    let lastPlayTrackTs = 0;
+    let currentSpeed = 1;
+    let netRetryCount = 0;
     let rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」创建列表（自动匹配字幕与保存进度）' }];
     let unmergedRawSentences = rawSentences.slice();
     let sentences = rawSentences.slice();
@@ -223,6 +226,13 @@
       toastEl.classList.add('show');
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => toastEl.classList.remove('show'), duration);
+    }
+
+    function isAbortError(e) {
+      const msg = String(e?.message || e || '');
+      return e?.name === 'AbortError'
+        || msg.includes('interrupted by a new load request')
+        || msg.includes('interrupted by a call to pause()');
     }
 
     const natCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
@@ -390,7 +400,7 @@
         });
 
         const listName = uniquePlaylistName(cleanFolder);
-        playlists[listName] = { name: listName, tracks, lastTrackIdx: 0, speed: 1 };
+        playlists[listName] = { name: listName, tracks, lastTrackIdx: 0, speed: currentSpeed || 1 };
         currentListName = listName;
         refreshListSelect();
         renderPlaylist();
@@ -592,10 +602,10 @@
         const db = await openDB();
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        store.put({ id: 'meta', currentListName, timingCfg, trackLoopMode, mergeSentencesMode, autoVadEnabled });
+        store.put({ id: 'meta', currentListName, timingCfg, trackLoopMode, mergeSentencesMode, autoVadEnabled, speed: currentSpeed });
         for (const [name, pl] of Object.entries(playlists)) {
           store.put({
-            id: 'pl:' + name, name, lastTrackIdx: pl.lastTrackIdx || 0, speed: pl.speed || 1,
+            id: 'pl:' + name, name, lastTrackIdx: pl.lastTrackIdx || 0, speed: pl.speed || currentSpeed || 1,
             tracks: (pl.tracks || []).map(t => ({
               id: t.id || '',
               name: t.name, relPath: t.relPath, dir: t.dir, stem: t.stem,
@@ -622,6 +632,7 @@
           r.onerror = () => reject(r.error);
         });
         let savedCurrent = '';
+        let metaSpeed = 1;
         for (const item of all) {
           if (item.id === 'meta') {
             savedCurrent = item.currentListName || '';
@@ -629,9 +640,10 @@
             if (item.trackLoopMode) trackLoopMode = item.trackLoopMode;
             if (typeof item.mergeSentencesMode === 'boolean') mergeSentencesMode = item.mergeSentencesMode;
             if (typeof item.autoVadEnabled === 'boolean') autoVadEnabled = item.autoVadEnabled;
+            if (Number(item.speed) > 0) metaSpeed = Number(item.speed);
           } else if (item.id?.startsWith('pl:')) {
             playlists[item.name] = {
-              name: item.name, lastTrackIdx: item.lastTrackIdx || 0, speed: item.speed || 1,
+              name: item.name, lastTrackIdx: item.lastTrackIdx || 0, speed: Number(item.speed) || 1,
               tracks: (item.tracks || []).map(t => ({
                 ...t,
                 file: t.mediaBlob || null,
@@ -651,12 +663,14 @@
           refreshListSelect();
           renderPlaylist();
           const pl = playlists[currentListName];
-          setSpeed(pl.speed || 1, false);
+          setSpeed(pl.speed || metaSpeed || 1, false);
           const startIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
           const first = pl.tracks[startIdx];
           if (first) resolveTrackUrl(first);
           if (first?.file || first?.url) playTrack(startIdx, first?.lastPos || 0, false);
           setImportStatus(`已恢复列表「${currentListName}」`, 'ok');
+        } else {
+          setSpeed(metaSpeed, false);
         }
       } catch {}
     }
@@ -730,7 +744,7 @@
       saveProgressNow();
       currentListName = name;
       const pl = playlists[name];
-      setSpeed(pl.speed || 1, false);
+      setSpeed(pl.speed || currentSpeed || 1, false);
       renderPlaylist();
       const targetIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
       if (pl.tracks.length) playTrack(targetIdx, pl.tracks[targetIdx]?.lastPos || 0);
@@ -791,7 +805,7 @@
           const sub = matchSubtitle(m, subFiles);
           return { ...m, url: '', mediaBlob: m.file, subtitleFile: sub ? sub.file : null, subtitleBlob: sub ? sub.file : null, subtitleName: sub ? sub.name : '', subtitleText: '', lastPos: 0 };
         });
-        playlists[folderName] = { name: folderName, tracks, lastTrackIdx: 0, speed: 1 };
+        playlists[folderName] = { name: folderName, tracks, lastTrackIdx: 0, speed: currentSpeed || 1 };
         lastFolder = folderName;
       }
       if (lastFolder) {
@@ -799,7 +813,7 @@
         refreshListSelect();
         renderPlaylist();
         const pl = playlists[currentListName];
-        setSpeed(pl.speed || 1, false);
+        setSpeed(pl.speed || currentSpeed || 1, false);
         if (pl.tracks.length) playTrack(0, 0);
       }
       await persistAll();
@@ -906,8 +920,15 @@
       applyParsedSubtitle(null, item.name, startPos);
     }
 
+    function getEffectiveSpeed() {
+      const pl = playlists[currentListName];
+      if (pl && Number(pl.speed) > 0) return Number(pl.speed);
+      return Number(currentSpeed) || 1;
+    }
+
     function applySpeedToPlayer(val) {
       const rate = Number(val) || 1;
+      currentSpeed = rate;
       player.defaultPlaybackRate = rate;
       player.playbackRate = rate;
       speedSelect.value = String(rate);
@@ -917,6 +938,10 @@
     function playTrack(i, resumePos = 0, autoPlay = true) {
       const pl = playlists[currentListName];
       if (!pl || i < 0 || i >= pl.tracks.length) return;
+      const nowPlayTs = Date.now();
+      if (trackIdx === i && (nowPlayTs - lastPlayTrackTs) < 250) return;
+      lastPlayTrackTs = nowPlayTs;
+
       saveProgressNow();
       trackIdx = i;
       pl.lastTrackIdx = i;
@@ -929,7 +954,9 @@
         return;
       }
       const seq = ++playSeq;
-      const targetSpeed = pl.speed || Number(speedSelect.value) || 1;
+      netRetryCount = 0;
+      const targetSpeed = getEffectiveSpeed();
+      pl.speed = targetSpeed;
       if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = ''; }
       if (item.file) {
         const url = URL.createObjectURL(item.file);
@@ -943,21 +970,23 @@
       player.load();
       player.onloadedmetadata = () => {
         if (seq !== playSeq) return;
-        applySpeedToPlayer(targetSpeed);
+        applySpeedToPlayer(getEffectiveSpeed());
         if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
         if (autoPlay) {
           ensureKeepAlive();
           player.play().then(() => {
-            applySpeedToPlayer(targetSpeed);
+            if (seq !== playSeq) return;
+            applySpeedToPlayer(getEffectiveSpeed());
             playBtn.textContent = '⏸';
             updateMediaSession();
           }).catch((e) => {
+            if (seq !== playSeq || isAbortError(e)) return;
             setImportStatus(`自动播放受阻: ${e?.message || e}`, 'err');
           });
         }
       };
       player.oncanplay = () => {
-        if (seq === playSeq) applySpeedToPlayer(targetSpeed);
+        if (seq === playSeq) applySpeedToPlayer(getEffectiveSpeed());
       };
       loadSubtitleForTrack(item, resumePos);
       renderPlaylist();
@@ -967,10 +996,25 @@
     player.onerror = () => {
       const err = player.error;
       const code = err ? err.code : 0;
-      const msg = `播放错误(code=${code}) ${player.currentSrc || player.src || ''}`;
+      const src = player.currentSrc || player.src || '';
+      if ((code === 2 || code === 3) && netRetryCount < 1 && trackIdx >= 0) {
+        netRetryCount++;
+        const pos = player.currentTime || 0;
+        const wasPlaying = !player.paused;
+        setTimeout(() => playTrack(trackIdx, pos, wasPlaying), 220);
+        return;
+      }
+      netRetryCount = 0;
+      const reason = code === 3 ? '解码异常(当前设备可能缺少对应音视频解码器)' : `播放错误(code=${code})`;
+      const msg = `${reason} ${src}`;
       setImportStatus(msg, 'err');
       showToast(msg, 5000);
       playBtn.textContent = '▶';
+    };
+
+    player.onplaying = () => {
+      netRetryCount = 0;
+      applySpeedToPlayer(getEffectiveSpeed());
     };
 
     function saveProgressNow() {
@@ -978,7 +1022,7 @@
       if (!pl || trackIdx < 0 || !pl.tracks[trackIdx]) return;
       pl.tracks[trackIdx].lastPos = player.currentTime || 0;
       pl.lastTrackIdx = trackIdx;
-      pl.speed = player.playbackRate || Number(speedSelect.value) || 1;
+      pl.speed = getEffectiveSpeed();
     }
 
     function renderList() {
@@ -1014,12 +1058,12 @@
           const cs = sentences[idx];
           const cur = player.currentTime || 0;
           if (cs && isFinite(cs.start) && isFinite(cs.end) && cs.end < 9000 && Date.now() > seekLockUntil) {
-            const rate = player.playbackRate || 1;
+            const rate = getEffectiveSpeed();
             const endPad = (timingCfg.endPad || 0) * Math.max(1, rate);
             const stopAt = Math.max(cs.start + 0.15, cs.end - endPad);
             const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
             if (cur >= stopAt || cur < restartAt - 0.25) {
-              seekLockUntil = Date.now() + 240;
+              seekLockUntil = Date.now() + 260;
               player.currentTime = restartAt;
             }
           }
@@ -1031,8 +1075,7 @@
     function stopPrecisionLoop() { if (rafId) { cancelAnimationFrame(rafId); rafId = null; } }
 
     player.onplay = () => {
-      const targetSpeed = playlists[currentListName]?.speed || Number(speedSelect.value) || 1;
-      applySpeedToPlayer(targetSpeed);
+      applySpeedToPlayer(getEffectiveSpeed());
       playBtn.textContent = '⏸';
       ensureKeepAlive();
       startPrecisionLoop();
@@ -1070,6 +1113,7 @@
       if (player.paused) {
         ensureKeepAlive();
         player.play().catch((e) => {
+          if (isAbortError(e)) return;
           const msg = `播放失败: ${e?.message || e}`;
           setImportStatus(msg, 'err');
           showToast(msg, 5000);
@@ -1080,13 +1124,17 @@
     }
 
     function setSpeed(val, persist = true) {
-      applySpeedToPlayer(val);
-      if (persist && playlists[currentListName]) { playlists[currentListName].speed = val; persistAll(); }
+      const rate = Number(val) || 1;
+      applySpeedToPlayer(rate);
+      if (persist) {
+        if (playlists[currentListName]) playlists[currentListName].speed = rate;
+        persistAll();
+      }
       updateMediaSession();
     }
 
     function stepSpeed(delta) {
-      const cur = Number(speedSelect.value) || 1;
+      const cur = getEffectiveSpeed();
       const curIdx = speedSteps.indexOf(cur);
       const nextIdx = Math.max(0, Math.min(speedSteps.length - 1, (curIdx === -1 ? 4 : curIdx) + delta));
       setSpeed(speedSteps[nextIdx]);
@@ -1128,7 +1176,10 @@
         const target = Math.max(0, s.start - (repeatSentence ? (timingCfg.startPad || 0) : 0));
         const dur = isFinite(player.duration) && player.duration > 0 ? player.duration : Infinity;
         player.currentTime = Math.min(dur, target);
-        if (player.paused) { ensureKeepAlive(); player.play().catch(() => {}); }
+        if (player.paused) {
+          ensureKeepAlive();
+          player.play().catch((e) => { if (isAbortError(e)) return; });
+        }
       }
       if (s) subOverlay.textContent = s.text;
       renderList(); updateMediaSession();
@@ -1185,17 +1236,7 @@
       const cur = player.currentTime || 0;
       timeDisplay.textContent = `${fmt(cur)} / ${fmt(player.duration || 0)}`;
       drawWave();
-      if (repeatSentence) {
-        const cs = sentences[idx];
-        if (cs && isFinite(cs.start) && isFinite(cs.end) && cs.end < 9000 && Date.now() > seekLockUntil) {
-          const stopAt = Math.max(cs.start + 0.15, cs.end - (timingCfg.endPad || 0));
-          const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
-          if (cur >= stopAt || cur < restartAt - 0.25) {
-            seekLockUntil = Date.now() + 240;
-            player.currentTime = restartAt;
-          }
-        }
-      } else if (hasSubtitles) {
+      if (!repeatSentence && hasSubtitles) {
         const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
         if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
       }
@@ -1242,7 +1283,8 @@
       const s = sentences[idx];
       const title = hasSubtitles && s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '听力复读机');
       const modeText = trackLoopMode === 'single' ? ' · 单篇循环' : '';
-      const artist = `${currentListName || '本地'} · ${player.playbackRate}x${modeText}${repeatSentence ? ' · 单句重复' : ''}`;
+      const rate = getEffectiveSpeed();
+      const artist = `${currentListName || '本地'} · ${rate}x${modeText}${repeatSentence ? ' · 单句重复' : ''}`;
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album: repeatSentence ? '单句重复中' : '听力复读机' });
         navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
