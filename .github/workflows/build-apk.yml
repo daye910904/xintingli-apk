@@ -33,10 +33,10 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.npm
-          key: ${{ runner.os }}-cap6-gradle-v7-${{ hashFiles('package-lock.json', 'package.json', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-cap6-gradle-v8-${{ hashFiles('package-lock.json', 'package.json', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
+            ${{ runner.os }}-cap6-gradle-v8-
             ${{ runner.os }}-cap6-gradle-v7-
-            ${{ runner.os }}-cap6-gradle-v6-
             ${{ runner.os }}-cap6-gradle-
 
       - name: Bootstrap Capacitor Android
@@ -1265,10 +1265,43 @@ jobs:
           if not p.exists():
               raise SystemExit(0)
           s = p.read_text(encoding="utf-8")
+
           old_hook = "if (code) dispatchMediaKey(String(code));"
           new_hook = "if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }"
           if old_hook in s and new_hook not in s:
               s = s.replace(old_hook, new_hook, 1)
+
+          old_play_catch = """          player.play().then(() => {
+            applySpeedToPlayer(targetSpeed);
+            playBtn.textContent = '⏸';
+            updateMediaSession();
+          }).catch((e) => {
+            setImportStatus(`自动播放受阻: ${e?.message || e}`, 'err');
+          });"""
+          new_play_catch = """          player.play().then(() => {
+            if (seq !== playSeq) return;
+            applySpeedToPlayer(targetSpeed);
+            playBtn.textContent = '⏸';
+            updateMediaSession();
+          }).catch((e) => {
+            if (seq !== playSeq) return;
+            const msg = String(e?.message || e || '');
+            if (e?.name === 'AbortError' || msg.includes('interrupted by a new load request')) return;
+            setImportStatus(`自动播放受阻: ${msg}`, 'err');
+          });"""
+          if old_play_catch in s:
+              s = s.replace(old_play_catch, new_play_catch, 1)
+
+          guard_anchor = "      const seq = ++playSeq;"
+          guard_code = (
+              "      const nowPlayTs = Date.now();\n"
+              "      if (trackIdx === i && window._lastPlayTrackTs && (nowPlayTs - window._lastPlayTrackTs) < 250) return;\n"
+              "      window._lastPlayTrackTs = nowPlayTs;\n"
+              "      try { player.pause(); } catch {}\n"
+              "      const seq = ++playSeq;"
+          )
+          if guard_anchor in s and "_lastPlayTrackTs" not in s:
+              s = s.replace(guard_anchor, guard_code, 1)
 
           marker = "player.onerror = () => {"
           retry_block = (
@@ -1277,14 +1310,16 @@ jobs:
               "      const err = player.error;\n"
               "      const code = err ? err.code : 0;\n"
               "      const src = player.currentSrc || player.src || '';\n"
-              "      if (code === 2 && netRetryCount < 1 && trackIdx >= 0) {\n"
+              "      if ((code === 2 || code === 3) && netRetryCount < 1 && trackIdx >= 0) {\n"
               "        netRetryCount++;\n"
               "        const pos = player.currentTime || 0;\n"
-              "        setTimeout(() => playTrack(trackIdx, pos, !player.paused), 180);\n"
+              "        const wasPlaying = !player.paused;\n"
+              "        setTimeout(() => playTrack(trackIdx, pos, wasPlaying), 220);\n"
               "        return;\n"
               "      }\n"
               "      netRetryCount = 0;\n"
-              "      const msg = `播放错误(code=${code}) ${src}`;\n"
+              "      const reason = code === 3 ? '解码异常(当前设备可能缺少对应音视频解码器)' : `播放错误(code=${code})`;\n"
+              "      const msg = `${reason} ${src}`;\n"
               "      setImportStatus(msg, 'err');\n"
               "      showToast(msg, 5000);\n"
               "      playBtn.textContent = '▶';\n"
