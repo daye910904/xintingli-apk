@@ -69,7 +69,7 @@
     <div class="brand">🎧 听力复读机</div>
     <div style="display:flex;gap:6px">
       <input type="file" id="dirInput" webkitdirectory directory multiple hidden />
-      <button class="btn btn-primary" onclick="openFolderPicker()">📁 选文件夹</button>
+      <button class="btn btn-primary" id="pickFolderBtn" onclick="openFolderPicker()">📁 选文件夹</button>
       <button class="btn" onclick="toggleTheme()">🌙</button>
     </div>
   </header>
@@ -187,6 +187,15 @@
     const sleepCountdown = document.getElementById('sleepCountdown');
     const toastEl = document.getElementById('toast');
     const importStatusEl = document.getElementById('importStatus');
+    const playBtn = document.getElementById('playBtn');
+    const repeatBtn = document.getElementById('repeatBtn');
+    const speedSelect = document.getElementById('speedSelect');
+    const timeDisplay = document.getElementById('timeDisplay');
+    const wakeBtn = document.getElementById('wakeBtn');
+    const blindBtn = document.getElementById('blindBtn');
+    const maskBtn = document.getElementById('maskBtn');
+    const blindOverlay = document.getElementById('blindOverlay');
+    const dirInput = document.getElementById('dirInput');
 
     const MEDIA_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v)$/i;
     const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
@@ -220,6 +229,14 @@
       importStatusEl.className = 'status-bar' + (level ? ' ' + level : '');
     }
     window.setImportStatus = setImportStatus;
+
+    window.addEventListener('error', (e) => {
+      try { setImportStatus(`JS异常: ${e.message || e.type || 'unknown'}`, 'err'); } catch {}
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const r = e?.reason;
+      try { setImportStatus(`Promise错误: ${r?.message || r || 'unknown'}`, 'err'); } catch {}
+    });
 
     function showToast(msg, duration = 4500) {
       toastEl.textContent = msg;
@@ -332,14 +349,12 @@
           return;
         }
       }
-      if (retry < 5) {
-        setImportStatus(`等待原生桥就绪 (${retry + 1}/5)...`);
-        setTimeout(() => openFolderPicker(retry + 1), 350);
+      if (retry < 3) {
+        setImportStatus(`等待原生桥就绪 (${retry + 1}/3)...`);
+        setTimeout(() => openFolderPicker(retry + 1), 300);
         return;
       }
-      const diag = `Bridge=${hasBridge}, Cap=${hasCap}`;
-      setImportStatus(`未检测到原生桥 (${diag})，已改用网页选文件夹`, 'err');
-      showToast(`未检测到原生桥 (${diag})，已改用网页选文件夹`, 6000);
+      setImportStatus('未检测到原生桥，已改用网页选文件夹', 'err');
       dirInput.click();
     }
 
@@ -411,7 +426,6 @@
         showToast(`已生成播放列表「${listName}」`, 4500);
       } catch (e) {
         const errMsg = String(e?.message || e || '未知错误');
-        console.error('Native folder pick failed:', e);
         setImportStatus(`导入「${cleanFolder}」失败: ${errMsg}`, 'err');
         showToast('导入失败: ' + errMsg, 6000);
       }
