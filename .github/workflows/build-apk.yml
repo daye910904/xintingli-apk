@@ -33,10 +33,11 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.npm
-          key: ${{ runner.os }}-cap6-gradle-v9-${{ hashFiles('package-lock.json', 'package.json', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-cap6-gradle-v11-${{ hashFiles('package-lock.json', 'package.json', 'www/index.html', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
+            ${{ runner.os }}-cap6-gradle-v11-
+            ${{ runner.os }}-cap6-gradle-v10-
             ${{ runner.os }}-cap6-gradle-v9-
-            ${{ runner.os }}-cap6-gradle-v8-
             ${{ runner.os }}-cap6-gradle-
 
       - name: Bootstrap Capacitor Android
@@ -194,6 +195,28 @@ jobs:
                   host.runOnUiThread(() -> {
                       try {
                           host.openFolderPickerNative();
+                          call.resolve();
+                      } catch (Exception e) {
+                          call.reject(e.getMessage());
+                      }
+                  });
+              }
+
+              @PluginMethod
+              public void pickFiles(PluginCall call) {
+                  Activity activity = getActivity();
+                  MainActivity target = MainActivity.getActiveInstance();
+                  if (target == null && activity instanceof MainActivity) {
+                      target = (MainActivity) activity;
+                  }
+                  if (target == null) {
+                      call.reject("Activity unavailable");
+                      return;
+                  }
+                  final MainActivity host = target;
+                  host.runOnUiThread(() -> {
+                      try {
+                          host.openMultiFilePickerNative();
                           call.resolve();
                       } catch (Exception e) {
                           call.reject(e.getMessage());
@@ -602,6 +625,7 @@ jobs:
           package com.xintingli.repeater;
 
           import android.Manifest;
+          import android.content.ClipData;
           import android.content.ComponentName;
           import android.content.Context;
           import android.content.Intent;
@@ -616,6 +640,7 @@ jobs:
           import android.os.Looper;
           import android.os.SystemClock;
           import android.provider.DocumentsContract;
+          import android.provider.OpenableColumns;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebResourceRequest;
@@ -645,6 +670,8 @@ jobs:
           import java.net.URLDecoder;
           import java.nio.charset.StandardCharsets;
           import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.Comparator;
           import java.util.HashMap;
           import java.util.List;
           import java.util.Locale;
@@ -657,6 +684,7 @@ jobs:
           public class MainActivity extends BridgeActivity {
               private static final long SAME_KEY_DEDUP_MS = 350L;
               private static final String MEDIA_DOMAIN = "appassets.androidplatform.net";
+              private static final int MAX_CACHE_BATCHES = 5;
 
               private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
               private static final List<String> pendingKeys = new ArrayList<>();
@@ -687,6 +715,7 @@ jobs:
 
               private ActivityResultLauncher<String> notifPermissionLauncher;
               private ActivityResultLauncher<Intent> folderLauncher;
+              private ActivityResultLauncher<Intent> multiFileLauncher;
 
               private final ServiceConnection serviceConn = new ServiceConnection() {
                   @Override
@@ -722,11 +751,37 @@ jobs:
                           new ActivityResultContracts.StartActivityForResult(),
                           result -> handleFolderResult(result.getResultCode(), result.getData())
                   );
+                  multiFileLauncher = registerForActivityResult(
+                          new ActivityResultContracts.StartActivityForResult(),
+                          result -> handleMultiFileResult(result.getResultCode(), result.getData())
+                  );
                   registerPlugin(FolderPickerPlugin.class);
                   super.onCreate(savedInstanceState);
                   requestPostNotificationsIfNeeded();
                   scheduleBridgeAttach();
                   mainHandler.postDelayed(this::ensureServiceBoundOnce, 600);
+              }
+
+              private void pruneOldCacheBatches() {
+                  if (cacheBaseDir == null || !cacheBaseDir.isDirectory()) return;
+                  File[] dirs = cacheBaseDir.listFiles(File::isDirectory);
+                  if (dirs == null || dirs.length <= MAX_CACHE_BATCHES) return;
+                  Arrays.sort(dirs, Comparator.comparingLong(File::lastModified));
+                  int removeCount = dirs.length - MAX_CACHE_BATCHES;
+                  for (int i = 0; i < removeCount; i++) {
+                      deleteRecursive(dirs[i]);
+                  }
+              }
+
+              private void deleteRecursive(File f) {
+                  if (f == null || !f.exists()) return;
+                  if (f.isDirectory()) {
+                      File[] children = f.listFiles();
+                      if (children != null) {
+                          for (File c : children) deleteRecursive(c);
+                      }
+                  }
+                  try { f.delete(); } catch (Exception ignored) {}
               }
 
               private void scheduleBridgeAttach() {
@@ -797,6 +852,96 @@ jobs:
                   });
               }
 
+              public void openMultiFilePickerNative() {
+                  runOnUiThread(() -> {
+                      if (multiFileLauncher == null) {
+                          lastStatusMsg = "multiFileLauncher 未初始化";
+                          return;
+                      }
+                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      intent.addCategory(Intent.CATEGORY_OPENABLE);
+                      intent.setType("*/*");
+                      intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                      intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                              "audio/*", "video/*", "text/*", "application/octet-stream"
+                      });
+                      intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                      try {
+                          multiFileLauncher.launch(intent);
+                      } catch (Exception e) {
+                          lastStatusMsg = "拉起多文件选择器失败: " + e.getMessage();
+                      }
+                  });
+              }
+
+              private void handleMultiFileResult(int resultCode, Intent data) {
+                  if (resultCode != RESULT_OK || data == null) return;
+                  List<Uri> uris = new ArrayList<>();
+                  if (data.getClipData() != null) {
+                      ClipData cd = data.getClipData();
+                      for (int i = 0; i < cd.getItemCount(); i++) {
+                          Uri u = cd.getItemAt(i).getUri();
+                          if (u != null) uris.add(u);
+                      }
+                  } else if (data.getData() != null) {
+                      uris.add(data.getData());
+                  }
+                  if (uris.isEmpty()) return;
+                  ioPool.execute(() -> importPickedFiles(uris));
+              }
+
+              private String queryDisplayName(Uri uri) {
+                  try (Cursor c = getContentResolver().query(
+                          uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null
+                  )) {
+                      if (c != null && c.moveToFirst()) {
+                          String n = c.getString(0);
+                          if (n != null && !n.trim().isEmpty()) return n.trim();
+                      }
+                  } catch (Exception ignored) {}
+                  String seg = uri.getLastPathSegment();
+                  return (seg != null && !seg.isEmpty()) ? seg : "file";
+              }
+
+              private void importPickedFiles(List<Uri> uris) {
+                  pruneOldCacheBatches();
+                  String batchId = UUID.randomUUID().toString();
+                  File cacheRoot = new File(cacheBaseDir, batchId);
+                  if (!cacheRoot.exists()) cacheRoot.mkdirs();
+                  JSONArray arr = new JSONArray();
+                  for (Uri uri : uris) {
+                      String name = queryDisplayName(uri);
+                      if (!isSupported(name)) continue;
+                      try {
+                          String id = UUID.randomUUID().toString();
+                          String safeFileName = id + "_" + name.replaceAll("[/\\\\]", "_");
+                          File outFile = new File(cacheRoot, safeFileName);
+                          try (InputStream in = getContentResolver().openInputStream(uri);
+                               OutputStream os = new FileOutputStream(outFile)) {
+                              if (in == null) continue;
+                              byte[] buf = new byte[65536];
+                              int n;
+                              while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+                          }
+                          if (!outFile.exists() || outFile.length() <= 0L) continue;
+                          mediaCache.put(id, outFile);
+                          String httpUrl = "https://" + MEDIA_DOMAIN + "/media/" + batchId + "/" + Uri.encode(safeFileName);
+                          JSONObject obj = new JSONObject();
+                          obj.put("id", id);
+                          obj.put("name", name);
+                          obj.put("relPath", name);
+                          obj.put("mime", guessMime(name));
+                          obj.put("url", httpUrl);
+                          arr.put(obj);
+                      } catch (Exception ignored) {}
+                  }
+                  if (arr.length() > 0) {
+                      pendingFolderName = "多选导入";
+                      pendingFolderJson = arr.toString();
+                      flushPendingFolderToWeb();
+                  }
+              }
+
               private void handleFolderResult(int resultCode, Intent data) {
                   if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
                   Uri treeUri = data.getData();
@@ -835,6 +980,7 @@ jobs:
               private void scanTree(Uri treeUri) {
                   String docId = DocumentsContract.getTreeDocumentId(treeUri);
                   if (docId == null || docId.isEmpty()) return;
+                  pruneOldCacheBatches();
                   Uri rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
                   String folderName = resolveFolderName(treeUri, rootUri);
                   String batchId = UUID.randomUUID().toString();
@@ -1029,10 +1175,14 @@ jobs:
                           @Override
                           public int read() throws IOException {
                               synchronized (lock) {
-                                  if (closed || left <= 0L) return -1;
+                                  if (closed || left <= 0L) {
+                                      closeQuietly();
+                                      return -1;
+                                  }
                                   try {
                                       int b = raf.read();
                                       if (b != -1) left--;
+                                      if (left <= 0L) closeQuietly();
                                       return b;
                                   } catch (IOException e) {
                                       closeQuietly();
@@ -1044,7 +1194,10 @@ jobs:
                           @Override
                           public int read(byte[] b, int off, int len) throws IOException {
                               synchronized (lock) {
-                                  if (closed || left <= 0L) return -1;
+                                  if (closed || left <= 0L) {
+                                      closeQuietly();
+                                      return -1;
+                                  }
                                   if (b == null) throw new NullPointerException();
                                   if (off < 0 || len < 0 || off + len > b.length) throw new IndexOutOfBoundsException();
                                   if (len == 0) return 0;
@@ -1052,6 +1205,7 @@ jobs:
                                   try {
                                       int n = raf.read(b, off, toRead);
                                       if (n > 0) left -= n;
+                                      if (n <= 0 || left <= 0L) closeQuietly();
                                       return n;
                                   } catch (IOException e) {
                                       closeQuietly();
@@ -1266,6 +1420,11 @@ jobs:
                   }
 
                   @JavascriptInterface
+                  public void pickFiles() {
+                      activity.openMultiFilePickerNative();
+                  }
+
+                  @JavascriptInterface
                   public String getLastStatus() {
                       return activity.lastStatusMsg;
                   }
@@ -1353,3 +1512,4 @@ jobs:
           name: xintingli-repeater-debug-apk-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+# 版本: 第7版 (cache-v11 + MAX_CACHE_BATCHES=5 + SAF多文件桥接 + Range流兜底)
