@@ -1344,9 +1344,12 @@ jobs:
 
       - name: Assemble Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --offline --stacktrace || ./gradlew assembleDebug --stacktrace
+        run: |
+          ./gradlew assembleDebug --offline --stacktrace || ./gradlew assembleDebug --stacktrace
+          ls -lh app/build/outputs/apk/debug/
 
       - uses: actions/upload-artifact@v4
         with:
           name: xintingli-repeater-debug-apk-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
