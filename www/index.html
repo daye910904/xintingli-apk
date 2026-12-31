@@ -229,6 +229,7 @@
     let trackIdx = -1;
     let playSeq = 0;
     let lastPlayTrackTs = 0;
+    let boundaryNavLockUntil = 0;
     let currentSpeed = 1;
     let netRetryCount = 0;
     let lastStallHealPos = -1;
@@ -1180,14 +1181,21 @@
       appendDebugLog('err', `player.onerror code=${code} retry=${netRetryCount} src=${src}`);
       if (code === 2 && netRetryCount < 1 && trackIdx >= 0) {
         netRetryCount++;
-        const pos = sanitizeResumePos(player.currentTime || 0, player.duration);
+        const cur = Number(player.currentTime || 0);
+        const nearStall = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 3.0;
+        const pos = sanitizeResumePos(nearStall ? cur + 0.6 : cur, player.duration);
         const wasPlaying = !player.paused;
-        setTimeout(() => playTrack(trackIdx, pos, wasPlaying, true), 260);
+        appendDebugLog('warn', `code=2 恢复重试 #${netRetryCount} pos=${cur.toFixed(2)} -> ${pos.toFixed(2)}`);
+        setTimeout(() => playTrack(trackIdx, pos, wasPlaying, true), 320);
         return;
       }
       netRetryCount = 0;
       resetStallBreaker();
-      const reason = code === 3 ? '解码异常(当前 MP4 编码不受支持，请转码为 H.264+AAC)' : `播放错误(code=${code})`;
+      const reason = code === 3
+        ? '解码异常(当前 MP4 编码不受支持，请转码为 H.264+AAC)'
+        : code === 2
+          ? '缓存/分段读取中断(code=2)，可切下一集或点播放重试'
+          : `播放错误(code=${code})`;
       const msg = `${reason} ${src}`;
       setImportStatus(msg, 'err');
       showToast(msg, 5000);
@@ -1395,27 +1403,97 @@
       return best;
     }
 
+    function canTriggerBoundaryNav() {
+      const now = Date.now();
+      if (now < boundaryNavLockUntil) return false;
+      boundaryNavLockUntil = now + 260;
+      return true;
+    }
+
+    function nextTrackAfterEnd() {
+      const pl = playlists[currentListName];
+      if (!pl || !Array.isArray(pl.tracks) || !pl.tracks.length || !canTriggerBoundaryNav()) return false;
+      if (trackLoopMode === 'single') {
+        jump(0);
+        return true;
+      }
+      if (trackIdx + 1 < pl.tracks.length) {
+        clearHealTimers();
+        resetStallBreaker();
+        playTrack(trackIdx + 1, 0, true);
+        return true;
+      }
+      showToast('已经是最后一首了');
+      return false;
+    }
+
+    function prevTrackBeforeStart() {
+      const pl = playlists[currentListName];
+      if (!pl || !Array.isArray(pl.tracks) || !pl.tracks.length || !canTriggerBoundaryNav()) return false;
+      if (trackLoopMode === 'single') {
+        jump(Math.max(0, sentences.length - 1));
+        return true;
+      }
+      if (trackIdx > 0) {
+        clearHealTimers();
+        resetStallBreaker();
+        playTrack(trackIdx - 1, 0, true);
+        return true;
+      }
+      showToast('已经是第一首了');
+      return false;
+    }
+
     function jump(i) {
-      if (!Array.isArray(sentences) || i < 0 || i >= sentences.length) return;
+      if (!Array.isArray(sentences) || !sentences.length) return;
+      if (i >= sentences.length) { nextTrackAfterEnd(); return; }
+      if (i < 0) { prevTrackBeforeStart(); return; }
+
       idx = i;
-      seekLockUntil = Date.now() + 280;
+      clearHealTimers();
       resetStallBreaker();
+      seekLockUntil = Date.now() + 350;
+
       const s = sentences[idx];
+      const hasDur = isFinite(player.duration) && player.duration > 0;
+      const dur = hasDur ? player.duration : Infinity;
+
       if (player.src && s && isFinite(s.start)) {
-        const target = Math.max(0, s.start - (repeatSentence ? (timingCfg.startPad || 0) : 0));
-        const dur = isFinite(player.duration) && player.duration > 0 ? player.duration : Infinity;
-        player.currentTime = Math.min(dur, target);
+        const pad = repeatSentence ? (timingCfg.startPad || 0) : 0;
+        let target = Math.max(0, s.start - pad);
+        if (hasDur && dur > 1.0 && target >= dur - 0.6) {
+          if (i === sentences.length - 1 && !repeatSentence) {
+            nextTrackAfterEnd();
+            return;
+          }
+          target = Math.max(0, dur - 1.2);
+        } else if (hasDur) {
+          target = Math.min(dur - 0.25, target);
+        }
+        try { player.currentTime = Math.max(0, target); } catch (_) {}
         if (player.paused) {
           ensureKeepAlive();
-          player.play().catch((e) => { if (isAbortError(e)) return; });
+          player.play().catch((e) => { if (!isAbortError(e)) appendDebugLog('warn', e.message); });
+        } else {
+          scheduleLightStallHeal('jump-tail', 1400);
         }
       }
       if (s) subOverlay.textContent = s.text;
-      renderList(); updateMediaSession();
+      renderList();
+      updateMediaSession();
     }
 
-    const prevSentence = () => jump(Math.max(0, idx - 1));
-    const nextSentence = () => jump(Math.min(sentences.length - 1, idx + 1));
+    function prevSentence() {
+      if (!sentences.length) return;
+      if (idx > 0) { jump(idx - 1); return; }
+      prevTrackBeforeStart();
+    }
+
+    function nextSentence() {
+      if (!sentences.length) return;
+      if (idx < sentences.length - 1) { jump(idx + 1); return; }
+      nextTrackAfterEnd();
+    }
 
     function toggleRepeatSentence() {
       repeatSentence = !repeatSentence;
@@ -1574,3 +1652,4 @@
   </script>
 </body>
 </html>
+<!-- 版本: 第5版 (www/index.html - 对称边界切歌、尾段防卡死与 code=2 跳点兜底) -->
