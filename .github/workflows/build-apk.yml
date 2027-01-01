@@ -1283,7 +1283,8 @@ jobs:
 
                   long totalLen = target.length();
                   if (totalLen <= 0L) return null;
-                  String mime = guessMime(target.getName());
+                  final String targetName = target.getName();
+                  String mime = guessMime(targetName);
                   Map<String, String> reqHeaders = request.getRequestHeaders();
                   String rangeHeader = null;
                   if (reqHeaders != null) {
@@ -1330,7 +1331,7 @@ jobs:
                       }
 
                       if (start >= totalLen || start > end) {
-                          Log.w(TAG, "416 Range Not Satisfiable file=" + target.getName() + " range=" + rangeHeader + " len=" + totalLen);
+                          Log.w(TAG, "416 Range Not Satisfiable file=" + targetName + " range=" + rangeHeader + " len=" + totalLen);
                           respHeaders.put("Content-Range", "bytes */" + totalLen);
                           return new WebResourceResponse(
                                   mime, null, 416, "Range Not Satisfiable",
@@ -1374,7 +1375,7 @@ jobs:
                                       if (left <= 0L) closeQuietly();
                                       return b;
                                   } catch (IOException e) {
-                                      Log.w(TAG, "rangeStream read() error file=" + target.getName(), e);
+                                      Log.w(TAG, "rangeStream read() error file=" + targetName, e);
                                       closeQuietly();
                                       return -1;
                                   }
@@ -1398,7 +1399,7 @@ jobs:
                                       if (n <= 0 || left <= 0L) closeQuietly();
                                       return n;
                                   } catch (IOException e) {
-                                      Log.w(TAG, "rangeStream read(buf) error file=" + target.getName(), e);
+                                      Log.w(TAG, "rangeStream read(buf) error file=" + targetName, e);
                                       closeQuietly();
                                       return -1;
                                   }
@@ -1421,7 +1422,7 @@ jobs:
                       };
                       return new WebResourceResponse(mime, null, statusCode, reason, respHeaders, rangeStream);
                   } catch (IOException e) {
-                      Log.e(TAG, "serveCachedMediaWithRange open failed file=" + target.getName(), e);
+                      Log.e(TAG, "serveCachedMediaWithRange open failed file=" + targetName, e);
                       return null;
                   }
               }
@@ -1750,4 +1751,4 @@ jobs:
           name: xintingli-repeater-debug-apk-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-# 版本: 第7版+日志 (cache-v11 + MAX_CACHE_BATCHES=5 + SAF多文件桥接 + Range流兜底 + 全链路运行/报错日志)
+# 版本: 第7版+日志-fix1 (修复 MainActivity rangeStream 匿名类 final 变量编译错误)
