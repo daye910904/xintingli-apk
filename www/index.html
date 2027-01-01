@@ -192,7 +192,6 @@
     const STALL_DEBOUNCE_MS = 1800;
     const SEEK_STEP_SEC = 0.15;
 
-    // 300ms 同曲去重 + 尾段停止轻量续播 + code=2 同点熔断参数
     const STALLED_LOG_DEDUP_MS = 300;
     const TAIL_GUARD_SEC = 1.5;
     const MAX_TAIL_HEAL_COUNT = 2;
@@ -200,6 +199,8 @@
     const CODE2_WINDOW_MS = 15000;
     const MAX_CODE2_SAME_POINT = 1;
     const REPEAT_COOLDOWN_MS = 450;
+    const REPEAT_MIN_ADVANCE_SEC = 0.6;
+    const PERSIST_DEBOUNCE_MS = 120;
 
     const player = document.getElementById('player');
     const canvas = document.getElementById('waveCanvas');
@@ -265,6 +266,7 @@
     let seekHealTimer = null;
     let stallHealTimer = null;
     let softRetryTimer = null;
+    let persistTimer = null;
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
     let sleepEndTs = 0;
     let sleepInterval = null;
@@ -480,7 +482,7 @@
           appendDebugLog('info', '定时播放结束，执行暂停并保存进度');
           player.pause();
           saveProgressNow();
-          persistAll();
+          flushPersistAll();
           showToast('定时播放结束，已暂停');
           return;
         }
@@ -620,7 +622,7 @@
         refreshListSelect();
         renderPlaylist();
         if (tracks.length) playTrack(0, 0);
-        await persistAll();
+        await flushPersistAll();
         try { window.AndroidBridge?.clearPendingFolder?.(); }
         catch (e) { appendDebugLog('warn', `clearPendingFolder 异常: ${e?.message || e}`); }
         setImportStatus(`已生成播放列表「${listName}」（${tracks.length} 个媒体）`, 'ok');
@@ -826,7 +828,9 @@
       });
     }
 
-    async function persistAll() {
+    async function flushPersistAll() {
+      clearTimeout(persistTimer);
+      persistTimer = null;
       try {
         const db = await openDB();
         const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -852,6 +856,11 @@
       } catch (e) {
         appendDebugLog('err', `persistAll failed: ${e?.message || e}`);
       }
+    }
+
+    function persistAll() {
+      clearTimeout(persistTimer);
+      persistTimer = setTimeout(() => { flushPersistAll(); }, PERSIST_DEBOUNCE_MS);
     }
 
     async function loadSavedPlaylists() {
@@ -937,7 +946,7 @@
       appendDebugLog('info', `renameCurrentPlaylist -> ${nextName}`);
       refreshListSelect();
       renderPlaylist();
-      await persistAll();
+      await flushPersistAll();
       updateMediaSession();
     }
 
@@ -979,7 +988,7 @@
         matchInfo.textContent = '字幕: 无';
         setImportStatus('列表已清空');
       }
-      await persistAll();
+      await flushPersistAll();
       updateMediaSession();
     }
 
@@ -1063,7 +1072,7 @@
         setSpeed(pl.speed || currentSpeed || 1, false);
         if (pl.tracks.length) playTrack(0, 0);
       }
-      await persistAll();
+      await flushPersistAll();
     }
 
     dirInput.onchange = (e) => { ingestFiles(e.target.files); e.target.value = ''; };
@@ -1303,7 +1312,7 @@
       }
       appendDebugLog('info', `playTrack #${i + 1} ${item.name} speed=${targetSpeed}x resume=${Number(resumePos || 0).toFixed(2)}${isHealing ? ' [heal]' : ''}`);
       applySpeedToPlayer(targetSpeed);
-      seekLockUntil = Date.now() + 400;
+      seekLockUntil = Date.now() + 450;
       player.onloadedmetadata = null;
       player.oncanplay = null;
       player.load();
@@ -1370,14 +1379,22 @@
           appendDebugLog('warn', `code=2 局部恢复 #${activeTrack + 1} pos=${safePos.toFixed(2)}`);
           softRetryTimer = setTimeout(() => {
             softRetryTimer = null;
-            if (sessionAtError !== playSeq || trackIdx !== activeTrack) return;
+            if (sessionAtError !== playSeq || trackIdx !== activeTrack || badTrackBlacklist.has(activeTrack)) return;
             try {
               if (safePos > 0) player.currentTime = safePos;
               if (wasPlaying) {
                 const p = player.play();
+                const fallbackHeal = () => {
+                  if (sessionAtError !== playSeq || trackIdx !== activeTrack || badTrackBlacklist.has(activeTrack)) return;
+                  if (!player.paused) return;
+                  netRetryCount = 2;
+                  appendDebugLog('warn', `code=2 局部恢复未拉起，升级整曲 heal #${activeTrack + 1} pos=${safePos.toFixed(2)}`);
+                  playTrack(activeTrack, safePos, true, true);
+                };
                 if (p && typeof p.catch === 'function') {
-                  p.catch(() => playTrack(activeTrack, safePos, true, true));
+                  p.catch(fallbackHeal);
                 }
+                softRetryTimer = setTimeout(fallbackHeal, 350);
               }
             } catch (e) {
               appendDebugLog('warn', `局部恢复异常，改走 heal: ${e?.message || e}`);
@@ -1453,7 +1470,7 @@
       const r = canvas.getBoundingClientRect();
       const target = Math.max(0, Math.min(player.duration, ((e.clientX - r.left) / r.width) * player.duration));
       appendDebugLog('info', `waveform seek -> ${target.toFixed(2)}`);
-      seekLockUntil = Date.now() + 350;
+      seekLockUntil = Date.now() + 450;
       resetStallBreaker();
       player.currentTime = target;
       const wasPlaying = !player.paused;
@@ -1480,9 +1497,9 @@
       const endPad = (timingCfg.endPad || 0) * Math.max(1, rate);
       const stopAt = Math.max(cs.start + 0.15, cs.end - endPad);
       const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
-      if (cur >= stopAt || cur < restartAt - 0.25) {
+      if (cur >= stopAt && (cur - cs.start) >= REPEAT_MIN_ADVANCE_SEC) {
         lastRepeatAt = now;
-        seekLockUntil = now + 320;
+        seekLockUntil = now + 450;
         try {
           player.currentTime = restartAt;
           appendDebugLog('info', `repeatSentence loop (${source}) #${idx + 1} cur=${cur.toFixed(2)} -> ${restartAt.toFixed(2)}`);
@@ -1612,7 +1629,7 @@
       const dur = isFinite(player.duration) && player.duration > 0 ? player.duration : Infinity;
       const target = Math.max(0, Math.min(dur, (player.currentTime || 0) + deltaSec));
       appendDebugLog('info', `seekRelative ${deltaSec}s -> ${target.toFixed(2)}`);
-      seekLockUntil = Date.now() + 260;
+      seekLockUntil = Date.now() + 350;
       resetStallBreaker();
       player.currentTime = target;
     }
@@ -1691,7 +1708,7 @@
       idx = i;
       clearHealTimers();
       resetStallBreaker();
-      seekLockUntil = Date.now() + 350;
+      seekLockUntil = Date.now() + 500;
 
       const s = sentences[idx];
       const hasDur = isFinite(player.duration) && player.duration > 0;
@@ -1742,7 +1759,7 @@
       if (repeatSentence && Array.isArray(sentences) && sentences.length) {
         const cur = player.currentTime || 0;
         idx = findSentenceIndexByTime(cur);
-        seekLockUntil = Date.now() + 300;
+        seekLockUntil = Date.now() + 450;
         const cs = sentences[idx];
         const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
         if (player.src && isFinite(cs.start) && cs.end < 9000 && (cur < restartAt - 0.3 || cur > cs.end + 0.3)) {
@@ -1873,7 +1890,7 @@
 
     document.addEventListener('visibilitychange', () => {
       appendDebugLog('info', `visibilitychange hidden=${document.hidden} repeat=${repeatSentence} paused=${player.paused}`);
-      if (document.hidden) { stopPrecisionLoop(); saveProgressNow(); persistAll(); ensureKeepAlive(); }
+      if (document.hidden) { stopPrecisionLoop(); saveProgressNow(); flushPersistAll(); ensureKeepAlive(); }
       else { ensureKeepAlive(); if (!player.paused && repeatSentence) startPrecisionLoop(); }
       updateMediaSession();
     });
@@ -1912,4 +1929,4 @@
   </script>
 </body>
 </html>
-<!-- 版本: 第7.2版+日志 (基于第7.1版收紧同目录字幕匹配、code=2 局部优先恢复与循环防抖) -->
+<!-- 版本: 第7.3版+日志 (收紧 repeatSentence 回跳门槛、code=2 局部恢复失败自动升级 heal、persistAll 防抖) -->
