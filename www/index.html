@@ -199,6 +199,7 @@
     const CODE2_SAME_POINT_EPS = 1.2;
     const CODE2_WINDOW_MS = 15000;
     const MAX_CODE2_SAME_POINT = 1;
+    const REPEAT_COOLDOWN_MS = 450;
 
     const player = document.getElementById('player');
     const canvas = document.getElementById('waveCanvas');
@@ -248,6 +249,7 @@
     let healTrackSession = -1;
     let tailHealCount = 0;
     let code2History = [];
+    let lastRepeatAt = 0;
     const badTrackBlacklist = new Set();
 
     let rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」创建列表（自动匹配字幕与保存进度）' }];
@@ -262,6 +264,7 @@
     let seekLockUntil = 0;
     let seekHealTimer = null;
     let stallHealTimer = null;
+    let softRetryTimer = null;
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
     let sleepEndTs = 0;
     let sleepInterval = null;
@@ -293,6 +296,14 @@
       else if (level === 'warn') console.warn(text);
     }
 
+    function describeBuffered() {
+      const b = player.buffered;
+      if (!b || !b.length) return 'none';
+      const parts = [];
+      for (let i = 0; i < b.length; i++) parts.push(`${b.start(i).toFixed(2)}-${b.end(i).toFixed(2)}`);
+      return parts.join(',');
+    }
+
     function shouldLogStalledEvent(trackIndex, kind) {
       const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
       const key = `${trackIndex}:${kind}`;
@@ -308,6 +319,7 @@
       healTrackSession = trackIndex;
       tailHealCount = 0;
       code2History = [];
+      lastRepeatAt = 0;
       lastStalledLogKey = '';
       lastStalledLogAt = 0;
       appendDebugLog('info', `resetTrackGuard track=${trackIndex + 1}`);
@@ -1004,11 +1016,11 @@
     function matchSubtitle(track, subFiles) {
       if (!subFiles.length) return null;
       const sameDir = subFiles.filter(s => s.dir === track.dir);
-      const pool = sameDir.length ? sameDir : subFiles;
-      return pool.find(s => s.stemLower === track.stemLower)
-        || pool.find(s => s.normStem === track.normStem)
-        || pool.find(s => s.stemLower.startsWith(track.stemLower + '.') || track.stemLower.startsWith(s.stemLower))
-        || (subFiles.length === 1 ? subFiles[0] : null);
+      if (!sameDir.length) return null;
+      return sameDir.find(s => s.stemLower === track.stemLower)
+        || sameDir.find(s => s.normStem === track.normStem)
+        || sameDir.find(s => s.stemLower.startsWith(track.stemLower + '.') || track.stemLower.startsWith(s.stemLower))
+        || null;
     }
 
     async function ingestFiles(fileList) {
@@ -1176,8 +1188,10 @@
     function clearHealTimers() {
       clearTimeout(seekHealTimer);
       clearTimeout(stallHealTimer);
+      clearTimeout(softRetryTimer);
       seekHealTimer = null;
       stallHealTimer = null;
+      softRetryTimer = null;
     }
 
     function resetStallBreaker() {
@@ -1216,7 +1230,7 @@
       const target = hasDuration
         ? Math.min(cur + SEEK_STEP_SEC, Math.max(0, player.duration - 0.1))
         : cur + SEEK_STEP_SEC;
-      appendDebugLog('warn', `stalled 轻量续播 #${stallHealCount} (${reason}) ${cur.toFixed(2)} -> ${target.toFixed(2)}`);
+      appendDebugLog('warn', `stalled 轻量续播 #${stallHealCount} (${reason}) ${cur.toFixed(2)} -> ${target.toFixed(2)} buf=[${describeBuffered()}]`);
       seekLockUntil = Date.now() + 260;
       try { player.currentTime = target; } catch (e) {
         appendDebugLog('warn', `seek 失败: ${e?.message || e}`);
@@ -1298,7 +1312,7 @@
         applySpeedToPlayer(getEffectiveSpeed());
         const safePos = sanitizeResumePos(resumePos, player.duration);
         if (safePos > 0) player.currentTime = safePos;
-        appendDebugLog('info', `loadedmetadata #${i + 1} dur=${Number(player.duration || 0).toFixed(2)} safePos=${safePos.toFixed(2)}`);
+        appendDebugLog('info', `loadedmetadata #${i + 1} dur=${Number(player.duration || 0).toFixed(2)} safePos=${safePos.toFixed(2)} buf=[${describeBuffered()}]`);
         if (autoPlay) {
           ensureKeepAlive();
           player.play().then(() => {
@@ -1315,7 +1329,7 @@
       player.oncanplay = () => {
         if (seq === playSeq) {
           applySpeedToPlayer(getEffectiveSpeed());
-          appendDebugLog('info', `canplay #${i + 1} ready=${player.readyState}`);
+          appendDebugLog('info', `canplay #${i + 1} ready=${player.readyState} buf=[${describeBuffered()}]`);
         }
       };
       loadSubtitleForTrack(item, resumePos);
@@ -1330,10 +1344,10 @@
       const src = player.currentSrc || player.src || '';
       const activeTrack = trackIdx;
       const sessionAtError = playSeq;
-      appendDebugLog('err', `player.onerror code=${code} retry=${netRetryCount} src=${src}`);
+      const pos = Number(player.currentTime || 0);
+      appendDebugLog('err', `player.onerror code=${code} retry=${netRetryCount} net=${player.networkState} ready=${player.readyState} pos=${pos.toFixed(2)} buf=[${describeBuffered()}] src=${src}`);
       if (code === 2 && activeTrack >= 0) {
-        if (netRetryCount >= 1 || badTrackBlacklist.has(activeTrack)) {
-          badTrackBlacklist.add(activeTrack);
+        if (badTrackBlacklist.has(activeTrack)) {
           netRetryCount = 0;
           try { player.pause(); } catch (e) { appendDebugLog('warn', `code=2 pause 异常: ${e?.message || e}`); }
           setImportStatus(`缓存/分段读取多次中断(code=2)，已停止自动续播 #${activeTrack + 1}`, 'err');
@@ -1349,13 +1363,36 @@
           playBtn.textContent = '▶';
           return;
         }
-        netRetryCount++;
-        const pos = sanitizeResumePos(cb.resumePos, player.duration);
+        const safePos = sanitizeResumePos(cb.resumePos, player.duration);
         const wasPlaying = !player.paused;
-        setTimeout(() => {
+        if (netRetryCount === 0) {
+          netRetryCount = 1;
+          appendDebugLog('warn', `code=2 局部恢复 #${activeTrack + 1} pos=${safePos.toFixed(2)}`);
+          softRetryTimer = setTimeout(() => {
+            softRetryTimer = null;
+            if (sessionAtError !== playSeq || trackIdx !== activeTrack) return;
+            try {
+              if (safePos > 0) player.currentTime = safePos;
+              if (wasPlaying) {
+                const p = player.play();
+                if (p && typeof p.catch === 'function') {
+                  p.catch(() => playTrack(activeTrack, safePos, true, true));
+                }
+              }
+            } catch (e) {
+              appendDebugLog('warn', `局部恢复异常，改走 heal: ${e?.message || e}`);
+              playTrack(activeTrack, safePos, wasPlaying, true);
+            }
+          }, 350);
+          return;
+        }
+        netRetryCount = 2;
+        appendDebugLog('warn', `code=2 整曲 heal #${activeTrack + 1} pos=${safePos.toFixed(2)}`);
+        softRetryTimer = setTimeout(() => {
+          softRetryTimer = null;
           if (sessionAtError !== playSeq || trackIdx !== activeTrack) return;
-          playTrack(activeTrack, pos, wasPlaying, true);
-        }, 320);
+          playTrack(activeTrack, safePos, wasPlaying, true);
+        }, 420);
         return;
       }
       netRetryCount = 0;
@@ -1376,11 +1413,11 @@
       stallHealTimer = null;
       netRetryCount = 0;
       applySpeedToPlayer(getEffectiveSpeed());
-      appendDebugLog('info', `playing #${trackIdx + 1} rate=${player.playbackRate} pos=${(player.currentTime || 0).toFixed(2)}`);
+      appendDebugLog('info', `playing #${trackIdx + 1} rate=${player.playbackRate} pos=${(player.currentTime || 0).toFixed(2)} buf=[${describeBuffered()}]`);
     };
 
     player.onwaiting = () => {
-      appendDebugLog('warn', `waiting #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)} ready=${player.readyState}`);
+      appendDebugLog('warn', `waiting #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)} ready=${player.readyState} buf=[${describeBuffered()}]`);
       scheduleLightStallHeal('waiting');
     };
 
@@ -1433,17 +1470,19 @@
 
     let rafId = null;
     function checkRepeatSentenceBoundary(source = 'raf') {
-      if (player.paused || !repeatSentence || trackIdx < 0) return;
+      if (player.paused || player.seeking || !repeatSentence || trackIdx < 0) return;
       const cs = sentences[idx];
       const cur = player.currentTime || 0;
       if (!cs || !isFinite(cs.start) || !isFinite(cs.end) || cs.end >= 9000) return;
-      if (Date.now() <= seekLockUntil) return;
+      const now = Date.now();
+      if (now <= seekLockUntil || (now - lastRepeatAt) < REPEAT_COOLDOWN_MS) return;
       const rate = getEffectiveSpeed();
       const endPad = (timingCfg.endPad || 0) * Math.max(1, rate);
       const stopAt = Math.max(cs.start + 0.15, cs.end - endPad);
       const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
       if (cur >= stopAt || cur < restartAt - 0.25) {
-        seekLockUntil = Date.now() + 260;
+        lastRepeatAt = now;
+        seekLockUntil = now + 320;
         try {
           player.currentTime = restartAt;
           appendDebugLog('info', `repeatSentence loop (${source}) #${idx + 1} cur=${cur.toFixed(2)} -> ${restartAt.toFixed(2)}`);
@@ -1490,7 +1529,7 @@
       ensureKeepAlive();
       updateMediaSession();
       if (shouldLogStalledEvent(trackIdx, 'stall')) {
-        appendDebugLog('warn', `stalled/suspend #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)}`);
+        appendDebugLog('warn', `stalled/suspend #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)} net=${player.networkState} ready=${player.readyState}`);
       }
       scheduleLightStallHeal('stalled');
     };
@@ -1873,4 +1912,4 @@
   </script>
 </body>
 </html>
-<!-- 版本: 第7.1版+日志 (www/index.html - 保留后台 timeupdate 单句循环与原逻辑，补全全链路运行/报错日志) -->
+<!-- 版本: 第7.2版+日志 (基于第7.1版收紧同目录字幕匹配、code=2 局部优先恢复与循环防抖) -->
