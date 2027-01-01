@@ -310,6 +310,7 @@
       code2History = [];
       lastStalledLogKey = '';
       lastStalledLogAt = 0;
+      appendDebugLog('info', `resetTrackGuard track=${trackIndex + 1}`);
     }
 
     function isNearTrackTail(mediaEl) {
@@ -321,8 +322,14 @@
     }
 
     function canRunNudgeAndResume(mediaEl, trackIndex, reason) {
-      if (!mediaEl || trackIndex < 0 || trackIndex !== healTrackSession) return false;
-      if (badTrackBlacklist.has(trackIndex)) return false;
+      if (!mediaEl || trackIndex < 0 || trackIndex !== healTrackSession) {
+        appendDebugLog('warn', `canRunNudgeAndResume blocked track=${trackIndex + 1} session=${healTrackSession + 1} reason=${reason}`);
+        return false;
+      }
+      if (badTrackBlacklist.has(trackIndex)) {
+        appendDebugLog('warn', `canRunNudgeAndResume blacklisted track=${trackIndex + 1} reason=${reason}`);
+        return false;
+      }
       const pos = Number(mediaEl.currentTime);
       const dur = Number(mediaEl.duration);
       if (!Number.isFinite(pos) || pos < 0) return false;
@@ -350,7 +357,7 @@
       if (samePointCount >= MAX_CODE2_SAME_POINT) {
         badTrackBlacklist.add(trackIndex);
         appendDebugLog('err', `code=2 同点熔断 #${trackIndex + 1} pos=${pos.toFixed(2)} (停止续播) src=${srcUrl || ''}`);
-        try { mediaEl?.pause?.(); } catch {}
+        try { mediaEl?.pause?.(); } catch (e) { appendDebugLog('warn', `熔断 pause 异常: ${e?.message || e}`); }
         return { action: 'stop', resumePos: pos };
       }
       const safeResume = isNearTrackTail(mediaEl) ? Math.max(0, pos - 0.2) : pos;
@@ -364,6 +371,7 @@
       if (!el || !btn) return;
       const collapsed = el.classList.toggle('collapsed');
       btn.textContent = collapsed ? '展开' : '收起';
+      appendDebugLog('info', `日志面板${collapsed ? '收起' : '展开'}`);
     }
 
     async function copyDebugLogs() {
@@ -372,14 +380,17 @@
       try {
         await navigator.clipboard.writeText(text);
         showToast('日志已复制');
-      } catch {
+      } catch (e) {
+        appendDebugLog('warn', `复制日志失败: ${e?.message || e}`);
         showToast('剪贴板不可用，可长按日志区复制');
       }
     }
 
     function clearDebugLogs() {
+      const prevLen = debugLogs.length;
       debugLogs.length = 0;
       renderDebugLogs();
+      appendDebugLog('info', `已清空 ${prevLen} 条日志`);
       showToast('日志已清空');
     }
 
@@ -415,7 +426,7 @@
       const hit = e?.name === 'AbortError'
         || msg.includes('interrupted by a new load request')
         || msg.includes('interrupted by a call to pause()');
-      if (hit && !msg.includes('interrupted by a new load request')) {
+      if (hit) {
         appendDebugLog('warn', `过滤播放中断: ${msg}`);
       }
       return hit;
@@ -441,9 +452,11 @@
         sleepEndTs = 0;
         sleepSelect.value = '0';
         sleepCountdown.textContent = '';
+        appendDebugLog('info', '定时播放已关闭');
         return;
       }
       sleepEndTs = Date.now() + mins * 60 * 1000;
+      appendDebugLog('info', `设置定时播放 ${mins} 分钟`);
       const tick = () => {
         const remain = sleepEndTs - Date.now();
         if (remain <= 0) {
@@ -452,6 +465,7 @@
           sleepEndTs = 0;
           sleepSelect.value = '0';
           sleepCountdown.textContent = '';
+          appendDebugLog('info', '定时播放结束，执行暂停并保存进度');
           player.pause();
           saveProgressNow();
           persistAll();
@@ -473,9 +487,13 @@
           const fresh = window.AndroidBridge.getMediaUrl(item.id);
           if (fresh) {
             item.url = fresh;
+            appendDebugLog('info', `resolveTrackUrl fresh id=${item.id}`);
             return fresh;
           }
-        } catch {}
+          appendDebugLog('warn', `resolveTrackUrl empty for id=${item.id}`);
+        } catch (e) {
+          appendDebugLog('err', `resolveTrackUrl error id=${item.id}: ${e?.message || e}`);
+        }
       }
       return item.url || '';
     }
@@ -569,7 +587,8 @@
           const sub = matchSubtitle(m, subItems);
           let subtitleText = '';
           if (sub && sub.id && window.AndroidBridge?.readTextMedia) {
-            try { subtitleText = window.AndroidBridge.readTextMedia(sub.id) || ''; } catch {}
+            try { subtitleText = window.AndroidBridge.readTextMedia(sub.id) || ''; }
+            catch (e) { appendDebugLog('err', `readTextMedia 失败 ${sub.name}: ${e?.message || e}`); }
           }
           return {
             ...m,
@@ -590,7 +609,8 @@
         renderPlaylist();
         if (tracks.length) playTrack(0, 0);
         await persistAll();
-        try { window.AndroidBridge?.clearPendingFolder?.(); } catch {}
+        try { window.AndroidBridge?.clearPendingFolder?.(); }
+        catch (e) { appendDebugLog('warn', `clearPendingFolder 异常: ${e?.message || e}`); }
         setImportStatus(`已生成播放列表「${listName}」（${tracks.length} 个媒体）`, 'ok');
         showToast(`已生成播放列表「${listName}」`, 4500);
       } catch (e) {
@@ -616,6 +636,7 @@
 
     function toggleTrackLoopMode() {
       trackLoopMode = trackLoopMode === 'sequential' ? 'single' : 'sequential';
+      appendDebugLog('info', `toggleTrackLoopMode -> ${trackLoopMode}`);
       syncTrackModeUI();
       persistAll();
       updateMediaSession();
@@ -648,6 +669,7 @@
         if (endPunct.test(t) && !abbrRe.test(t)) flush();
       }
       flush();
+      appendDebugLog('info', `mergeToWholeSentences ${rows.length} -> ${merged.length}`);
       return merged;
     }
 
@@ -663,12 +685,14 @@
       if (idx >= sentences.length) idx = 0;
       renderList();
       if (sentences[idx]) subOverlay.textContent = sentences[idx].text;
+      appendDebugLog('info', `rebuildSentencesFromRaw count=${sentences.length} off=${off}`);
     }
 
     function updateTimingConfig() {
       timingCfg.subOffset = parseFloat(document.getElementById('subOffsetInput').value) || 0;
       timingCfg.startPad = Math.max(0, parseFloat(document.getElementById('startPadInput').value) || 0);
       timingCfg.endPad = Math.max(0, parseFloat(document.getElementById('endPadInput').value) || 0);
+      appendDebugLog('info', `updateTimingConfig off=${timingCfg.subOffset} startPad=${timingCfg.startPad} endPad=${timingCfg.endPad}`);
       rebuildSentencesFromRaw();
       persistAll();
     }
@@ -683,9 +707,11 @@
       const track = playlists[currentListName]?.tracks[trackIdx];
       if (!track?.file || VIDEO_EXT.test(track.name || '') || !hasSubtitles || !rawSentences.length || !isFinite(rawSentences[0].end) || rawSentences[0].end > 9000) {
         if (!silent) vadStatus.textContent = VIDEO_EXT.test(track?.name || '') ? '视频跳过吸附' : '无可用音频/字幕';
+        appendDebugLog('info', `snapSentencesToSilence skipped track=${track?.name || 'none'}`);
         return;
       }
       vadStatus.textContent = '吸附中...';
+      appendDebugLog('info', `snapSentencesToSilence start track=${track.name}`);
       try {
         const arrBuf = await track.file.arrayBuffer();
         const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -720,17 +746,19 @@
         ac.close().catch(() => {});
         vadSnappedForTrack = true;
         vadStatus.textContent = '已静音吸附';
+        appendDebugLog('info', `snapSentencesToSilence done rows=${rawSentences.length}`);
         rebuildSentencesFromRaw();
         persistAll();
-      } catch {
+      } catch (e) {
         vadStatus.textContent = '解码失败';
-        appendDebugLog('warn', '静音吸附 decodeAudioData 失败');
+        appendDebugLog('warn', `静音吸附 decodeAudioData 失败: ${e?.message || e}`);
       }
     }
 
     function toggleMergeSentences() {
       const curTime = player.currentTime || 0;
       mergeSentencesMode = !mergeSentencesMode;
+      appendDebugLog('info', `toggleMergeSentences -> ${mergeSentencesMode}`);
       rawSentences = unmergedRawSentences.map(x => ({ ...x }));
       vadSnappedForTrack = false;
       syncMergeAndVadUI();
@@ -745,6 +773,7 @@
 
     function toggleAutoVad() {
       autoVadEnabled = !autoVadEnabled;
+      appendDebugLog('info', `toggleAutoVad -> ${autoVadEnabled}`);
       syncMergeAndVadUI();
       if (autoVadEnabled && hasSubtitles) {
         snapSentencesToSilence(true);
@@ -760,6 +789,7 @@
       const nextState = !(mergeSentencesMode && autoVadEnabled);
       mergeSentencesMode = nextState;
       autoVadEnabled = nextState;
+      appendDebugLog('info', `toggleAutoFeaturesByRemote -> ${nextState}`);
       rawSentences = unmergedRawSentences.map(x => ({ ...x }));
       vadSnappedForTrack = false;
       syncMergeAndVadUI();
@@ -777,7 +807,10 @@
           if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         };
         req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        req.onerror = () => {
+          appendDebugLog('err', `IndexedDB open error: ${req.error?.message || req.error}`);
+          reject(req.error);
+        };
       });
     }
 
@@ -803,7 +836,10 @@
             }))
           });
         }
-      } catch {}
+        appendDebugLog('info', `persistAll lists=${Object.keys(playlists).length} current=${currentListName || 'none'}`);
+      } catch (e) {
+        appendDebugLog('err', `persistAll failed: ${e?.message || e}`);
+      }
     }
 
     async function loadSavedPlaylists() {
@@ -842,6 +878,7 @@
         syncTrackModeUI();
         syncMergeAndVadUI();
         const names = Object.keys(playlists);
+        appendDebugLog('info', `loadSavedPlaylists count=${names.length} savedCurrent=${savedCurrent || 'none'}`);
         if (names.length) {
           currentListName = playlists[savedCurrent] ? savedCurrent : names[0];
           refreshListSelect();
@@ -877,12 +914,15 @@
         const db = await openDB();
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).delete('pl:' + currentListName);
-      } catch {}
+      } catch (e) {
+        appendDebugLog('warn', `rename delete old db key failed: ${e?.message || e}`);
+      }
       const pl = playlists[currentListName];
       delete playlists[currentListName];
       pl.name = nextName;
       playlists[nextName] = pl;
       currentListName = nextName;
+      appendDebugLog('info', `renameCurrentPlaylist -> ${nextName}`);
       refreshListSelect();
       renderPlaylist();
       await persistAll();
@@ -897,8 +937,11 @@
         const db = await openDB();
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).delete('pl:' + targetName);
-      } catch {}
+      } catch (e) {
+        appendDebugLog('warn', `deleteCurrentPlaylist db delete failed: ${e?.message || e}`);
+      }
       delete playlists[targetName];
+      appendDebugLog('info', `deleteCurrentPlaylist removed=${targetName}`);
       clearHealTimers();
       resetStallBreaker();
       resetTrackGuard(-1);
@@ -933,6 +976,7 @@
       saveProgressNow();
       currentListName = name;
       const pl = playlists[name];
+      appendDebugLog('info', `switchPlaylist -> ${name} tracks=${pl.tracks?.length || 0}`);
       setSpeed(pl.speed || currentSpeed || 1, false);
       renderPlaylist();
       const targetIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
@@ -952,6 +996,7 @@
       else if (fromIdx < trackIdx && toIdx >= trackIdx) trackIdx--;
       else if (fromIdx > trackIdx && toIdx <= trackIdx) trackIdx++;
       pl.lastTrackIdx = Math.max(0, trackIdx);
+      appendDebugLog('info', `moveTrack ${fromIdx + 1} -> ${toIdx + 1}`);
       renderPlaylist();
       persistAll();
     }
@@ -969,6 +1014,7 @@
     async function ingestFiles(fileList) {
       const files = Array.from(fileList || []);
       if (!files.length) return;
+      appendDebugLog('info', `ingestFiles count=${files.length}`);
       saveProgressNow();
       const grouped = new Map();
       for (const f of files) {
@@ -1082,6 +1128,7 @@
         idx = found >= 0 ? found : 0;
         subOverlay.textContent = sentences[idx].text;
         matchInfo.textContent = `字幕: ${subLabel || '已匹配'}`;
+        appendDebugLog('info', `applyParsedSubtitle label=${subLabel} rows=${parsed.length} startIdx=${idx + 1}`);
         renderList();
         if (autoVadEnabled) snapSentencesToSilence(true);
       } else {
@@ -1090,6 +1137,7 @@
         rawSentences = unmergedRawSentences.map(x => ({ ...x }));
         rebuildSentencesFromRaw();
         idx = 0; subOverlay.textContent = subLabel || '无匹配字幕'; matchInfo.textContent = '字幕: 无';
+        appendDebugLog('info', `applyParsedSubtitle empty label=${subLabel}`);
       }
     }
 
@@ -1099,6 +1147,7 @@
       if (item.subtitleFile) {
         const rd = new FileReader();
         rd.onload = () => applyParsedSubtitle(parseSubtitleText(rd.result), item.subtitleName || item.subtitleFile.name, startPos);
+        rd.onerror = () => appendDebugLog('err', `FileReader subtitle failed: ${item.subtitleName || item.subtitleFile.name}`);
         rd.readAsText(item.subtitleFile, 'utf-8');
         return;
       }
@@ -1154,7 +1203,7 @@
       if (sameSpot && stallHealCount >= MAX_STALL_HEAL) {
         clearHealTimers();
         badTrackBlacklist.add(trackAtCall);
-        try { player.pause(); } catch {}
+        try { player.pause(); } catch (e) { appendDebugLog('warn', `自愈暂停异常: ${e?.message || e}`); }
         playBtn.textContent = '▶';
         const msg = `位置 ${fmt(cur)} 多次缓冲卡死，已停止自愈`;
         setImportStatus(msg, 'err');
@@ -1189,6 +1238,7 @@
       if (stallHealTimer) return;
       const beforePos = Number(player.currentTime || 0);
       const sessionAtSchedule = playSeq;
+      appendDebugLog('info', `scheduleLightStallHeal reason=${reason} delayMs=${delayMs} pos=${beforePos.toFixed(2)}`);
       stallHealTimer = setTimeout(() => {
         stallHealTimer = null;
         if (sessionAtSchedule !== playSeq || player.paused || player.ended || trackIdx < 0) return;
@@ -1203,7 +1253,10 @@
       const pl = playlists[currentListName];
       if (!pl || i < 0 || i >= pl.tracks.length) return;
       const nowPlayTs = Date.now();
-      if (!isHealing && trackIdx === i && (nowPlayTs - lastPlayTrackTs) < 250) return;
+      if (!isHealing && trackIdx === i && (nowPlayTs - lastPlayTrackTs) < 250) {
+        appendDebugLog('warn', `playTrack debounced #${i + 1}`);
+        return;
+      }
       lastPlayTrackTs = nowPlayTs;
 
       clearHealTimers();
@@ -1245,6 +1298,7 @@
         applySpeedToPlayer(getEffectiveSpeed());
         const safePos = sanitizeResumePos(resumePos, player.duration);
         if (safePos > 0) player.currentTime = safePos;
+        appendDebugLog('info', `loadedmetadata #${i + 1} dur=${Number(player.duration || 0).toFixed(2)} safePos=${safePos.toFixed(2)}`);
         if (autoPlay) {
           ensureKeepAlive();
           player.play().then(() => {
@@ -1259,7 +1313,10 @@
         }
       };
       player.oncanplay = () => {
-        if (seq === playSeq) applySpeedToPlayer(getEffectiveSpeed());
+        if (seq === playSeq) {
+          applySpeedToPlayer(getEffectiveSpeed());
+          appendDebugLog('info', `canplay #${i + 1} ready=${player.readyState}`);
+        }
       };
       loadSubtitleForTrack(item, resumePos);
       renderPlaylist();
@@ -1278,7 +1335,7 @@
         if (netRetryCount >= 1 || badTrackBlacklist.has(activeTrack)) {
           badTrackBlacklist.add(activeTrack);
           netRetryCount = 0;
-          try { player.pause(); } catch {}
+          try { player.pause(); } catch (e) { appendDebugLog('warn', `code=2 pause 异常: ${e?.message || e}`); }
           setImportStatus(`缓存/分段读取多次中断(code=2)，已停止自动续播 #${activeTrack + 1}`, 'err');
           showToast('该文件多次断流，已停止自动续播', 5000);
           playBtn.textContent = '▶';
@@ -1358,6 +1415,7 @@
       if (!player.duration || trackIdx < 0) return;
       const r = canvas.getBoundingClientRect();
       const target = Math.max(0, Math.min(player.duration, ((e.clientX - r.left) / r.width) * player.duration));
+      appendDebugLog('info', `waveform seek -> ${target.toFixed(2)}`);
       seekLockUntil = Date.now() + 350;
       resetStallBreaker();
       player.currentTime = target;
@@ -1386,13 +1444,21 @@
       const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
       if (cur >= stopAt || cur < restartAt - 0.25) {
         seekLockUntil = Date.now() + 260;
-        try { player.currentTime = restartAt; } catch (_) {}
+        try {
+          player.currentTime = restartAt;
+          appendDebugLog('info', `repeatSentence loop (${source}) #${idx + 1} cur=${cur.toFixed(2)} -> ${restartAt.toFixed(2)}`);
+        } catch (e) {
+          appendDebugLog('warn', `repeatSentence seek failed (${source}): ${e?.message || e}`);
+        }
       }
     }
 
     function startPrecisionLoop() {
       stopPrecisionLoop();
-      if (document.hidden) return;
+      if (document.hidden) {
+        appendDebugLog('info', 'startPrecisionLoop skipped (document.hidden)');
+        return;
+      }
       const tick = () => {
         if (document.hidden || player.paused || !repeatSentence) { rafId = null; return; }
         checkRepeatSentenceBoundary('raf');
@@ -1405,6 +1471,7 @@
     player.onplay = () => {
       applySpeedToPlayer(getEffectiveSpeed());
       playBtn.textContent = '⏸';
+      appendDebugLog('info', `onplay #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)}`);
       ensureKeepAlive();
       startPrecisionLoop();
       updateMediaSession();
@@ -1413,6 +1480,7 @@
       clearTimeout(stallHealTimer);
       stallHealTimer = null;
       playBtn.textContent = '▶';
+      appendDebugLog('info', `onpause #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)}`);
       stopPrecisionLoop();
       saveProgressNow();
       persistAll();
@@ -1430,6 +1498,7 @@
       clearHealTimers();
       resetStallBreaker();
       stopPrecisionLoop();
+      appendDebugLog('info', `onended #${trackIdx + 1} mode=${trackLoopMode}`);
       const pl = playlists[currentListName];
       if (!pl || !pl.tracks.length) { playBtn.textContent = '▶'; return; }
       if (trackLoopMode === 'single') { playTrack(trackIdx, 0, true); return; }
@@ -1440,6 +1509,7 @@
     function togglePlay() {
       const pl = playlists[currentListName];
       const curTrack = pl?.tracks?.[trackIdx >= 0 ? trackIdx : 0];
+      appendDebugLog('info', `togglePlay paused=${player.paused} src=${Boolean(player.src)} err=${player.error?.code || 0}`);
 
       if (!player.src || player.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
         if (curTrack) {
@@ -1482,6 +1552,7 @@
     function setSpeed(val, persist = true) {
       const rate = Number(val) || 1;
       applySpeedToPlayer(rate);
+      appendDebugLog('info', `setSpeed ${rate}x persist=${persist}`);
       if (persist) {
         if (playlists[currentListName]) playlists[currentListName].speed = rate;
         persistAll();
@@ -1493,21 +1564,25 @@
       const cur = getEffectiveSpeed();
       const curIdx = speedSteps.indexOf(cur);
       const nextIdx = Math.max(0, Math.min(speedSteps.length - 1, (curIdx === -1 ? 4 : curIdx) + delta));
+      appendDebugLog('info', `stepSpeed delta=${delta} ${cur}x -> ${speedSteps[nextIdx]}x`);
       setSpeed(speedSteps[nextIdx]);
     }
 
     function seekRelative(deltaSec) {
       if (!player.src) return;
       const dur = isFinite(player.duration) && player.duration > 0 ? player.duration : Infinity;
+      const target = Math.max(0, Math.min(dur, (player.currentTime || 0) + deltaSec));
+      appendDebugLog('info', `seekRelative ${deltaSec}s -> ${target.toFixed(2)}`);
       seekLockUntil = Date.now() + 260;
       resetStallBreaker();
-      player.currentTime = Math.max(0, Math.min(dur, (player.currentTime || 0) + deltaSec));
+      player.currentTime = target;
     }
 
     function switchTrackByRemote(delta) {
       const pl = playlists[currentListName];
       if (!pl || !pl.tracks.length) return;
       const nextIdx = trackIdx + delta;
+      appendDebugLog('info', `switchTrackByRemote delta=${delta} -> #${nextIdx + 1}`);
       if (nextIdx >= 0 && nextIdx < pl.tracks.length) playTrack(nextIdx, 0, true);
     }
 
@@ -1535,6 +1610,7 @@
       const pl = playlists[currentListName];
       if (!pl || !Array.isArray(pl.tracks) || !pl.tracks.length || !canTriggerBoundaryNav()) return false;
       if (trackLoopMode === 'single') {
+        appendDebugLog('info', 'nextTrackAfterEnd single loop -> sentence 1');
         jump(0);
         return true;
       }
@@ -1544,6 +1620,7 @@
         playTrack(trackIdx + 1, 0, true);
         return true;
       }
+      appendDebugLog('info', 'nextTrackAfterEnd reached last track');
       showToast('已经是最后一首了');
       return false;
     }
@@ -1552,6 +1629,7 @@
       const pl = playlists[currentListName];
       if (!pl || !Array.isArray(pl.tracks) || !pl.tracks.length || !canTriggerBoundaryNav()) return false;
       if (trackLoopMode === 'single') {
+        appendDebugLog('info', 'prevTrackBeforeStart single loop -> last sentence');
         jump(Math.max(0, sentences.length - 1));
         return true;
       }
@@ -1561,6 +1639,7 @@
         playTrack(trackIdx - 1, 0, true);
         return true;
       }
+      appendDebugLog('info', 'prevTrackBeforeStart reached first track');
       showToast('已经是第一首了');
       return false;
     }
@@ -1578,6 +1657,7 @@
       const s = sentences[idx];
       const hasDur = isFinite(player.duration) && player.duration > 0;
       const dur = hasDur ? player.duration : Infinity;
+      appendDebugLog('info', `jump #${idx + 1} start=${Number(s?.start || 0).toFixed(2)}`);
 
       if (player.src && s && isFinite(s.start)) {
         const pad = repeatSentence ? (timingCfg.startPad || 0) : 0;
@@ -1591,10 +1671,10 @@
         } else if (hasDur) {
           target = Math.min(dur - 0.25, target);
         }
-        try { player.currentTime = Math.max(0, target); } catch (_) {}
+        try { player.currentTime = Math.max(0, target); } catch (e) { appendDebugLog('warn', `jump seek failed: ${e?.message || e}`); }
         if (player.paused) {
           ensureKeepAlive();
-          player.play().catch((e) => { if (!isAbortError(e)) appendDebugLog('warn', e.message); });
+          player.play().catch((e) => { if (!isAbortError(e)) appendDebugLog('warn', `jump play failed: ${e.message}`); });
         } else {
           scheduleLightStallHeal('jump-tail', 1400);
         }
@@ -1619,6 +1699,7 @@
     function toggleRepeatSentence() {
       repeatSentence = !repeatSentence;
       repeatBtn.classList.toggle('btn-active', repeatSentence);
+      appendDebugLog('info', `toggleRepeatSentence -> ${repeatSentence}`);
       if (repeatSentence && Array.isArray(sentences) && sentences.length) {
         const cur = player.currentTime || 0;
         idx = findSentenceIndexByTime(cur);
@@ -1634,16 +1715,24 @@
       updateMediaSession();
     }
 
-    const toggleBlind = () => { blindOverlay.classList.toggle('show'); blindBtn.classList.toggle('btn-active'); };
-    const toggleMask = () => { masked = !masked; subOverlay.classList.toggle('hidden', masked); maskBtn.classList.toggle('btn-active', masked); renderList(); };
-    const toggleTheme = () => { const d = document.documentElement.getAttribute('data-theme') === 'dark'; document.documentElement.setAttribute('data-theme', d ? 'light' : 'dark'); };
+    const toggleBlind = () => { blindOverlay.classList.toggle('show'); blindBtn.classList.toggle('btn-active'); appendDebugLog('info', `toggleBlind -> ${blindOverlay.classList.contains('show')}`); };
+    const toggleMask = () => { masked = !masked; subOverlay.classList.toggle('hidden', masked); maskBtn.classList.toggle('btn-active', masked); renderList(); appendDebugLog('info', `toggleMask -> ${masked}`); };
+    const toggleTheme = () => { const d = document.documentElement.getAttribute('data-theme') === 'dark'; const next = d ? 'light' : 'dark'; document.documentElement.setAttribute('data-theme', next); appendDebugLog('info', `toggleTheme -> ${next}`); };
 
     let wakeLock = null;
     async function toggleWakeLock() {
-      if (!('wakeLock' in navigator)) return;
+      if (!('wakeLock' in navigator)) { appendDebugLog('warn', 'wakeLock unsupported'); return; }
       if (!wakeLock) {
-        try { wakeLock = await navigator.wakeLock.request('screen'); wakeBtn.classList.add('btn-active'); wakeLock.addEventListener('release', () => { wakeLock = null; wakeBtn.classList.remove('btn-active'); }); } catch {}
-      } else { await wakeLock.release(); wakeLock = null; wakeBtn.classList.remove('btn-active'); }
+        try {
+          wakeLock = await navigator.wakeLock.request('screen');
+          wakeBtn.classList.add('btn-active');
+          appendDebugLog('info', 'wakeLock acquired');
+          wakeLock.addEventListener('release', () => { wakeLock = null; wakeBtn.classList.remove('btn-active'); appendDebugLog('info', 'wakeLock released'); });
+        } catch (e) { appendDebugLog('warn', `wakeLock request failed: ${e?.message || e}`); }
+      } else {
+        try { await wakeLock.release(); wakeLock = null; wakeBtn.classList.remove('btn-active'); appendDebugLog('info', 'wakeLock manual release'); }
+        catch (e) { appendDebugLog('warn', `wakeLock release failed: ${e?.message || e}`); }
+      }
     }
 
     let audioCtx = null, keepOsc = null;
@@ -1656,7 +1745,10 @@
         const gain = audioCtx.createGain();
         gain.gain.value = 0.0001;
         keepOsc.connect(gain); gain.connect(audioCtx.destination); keepOsc.start();
-      } catch {}
+        appendDebugLog('info', 'keepAlive oscillator started');
+      } catch (e) {
+        appendDebugLog('warn', `ensureKeepAlive failed: ${e?.message || e}`);
+      }
     }
 
     let lastSaveTs = 0;
@@ -1687,6 +1779,7 @@
       else { clearTimeout(tapTimer); lastCode = norm; tapCount = 1; }
       clearTimeout(tapTimer);
       tapTimer = setTimeout(() => {
+        appendDebugLog('info', `dispatchMediaKey norm=${norm} tapCount=${tapCount}`);
         if (norm === 'MediaPlayPause') {
           if (tapCount >= 4) toggleAutoFeaturesByRemote();
           else if (tapCount === 2) toggleRepeatSentence();
@@ -1718,7 +1811,7 @@
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album: repeatSentence ? '单句重复中' : '听力复读机' });
         navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
-        const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch {} };
+        const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch (e) { appendDebugLog('warn', `mediaSession ${act} failed: ${e?.message || e}`); } };
         safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlayPause'); });
         safeSet('pause', () => dispatchMediaKey('MediaPlayPause'));
         safeSet('stop', () => { if (!player.paused) player.pause(); });
@@ -1727,22 +1820,25 @@
         safeSet('seekbackward', () => dispatchMediaKey('MediaTrackPrevious'));
         safeSet('seekforward', () => dispatchMediaKey('MediaTrackNext'));
       }
-      try { if (window.AndroidBridge?.setPlaybackState) window.AndroidBridge.setPlaybackState(!player.paused, title, artist); } catch {}
+      try { if (window.AndroidBridge?.setPlaybackState) window.AndroidBridge.setPlaybackState(!player.paused, title, artist); }
+      catch (e) { appendDebugLog('warn', `AndroidBridge.setPlaybackState failed: ${e?.message || e}`); }
     }
 
     window.addEventListener('xintingli-media-key', (e) => {
       let detail = e?.detail;
-      if (typeof detail === 'string') { try { detail = JSON.parse(detail); } catch {} }
+      if (typeof detail === 'string') { try { detail = JSON.parse(detail); } catch (err) { appendDebugLog('warn', `media-key parse failed: ${err?.message || err}`); } }
       const code = detail?.code || detail;
+      appendDebugLog('info', `xintingli-media-key code=${code}`);
       if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }
     });
 
     document.addEventListener('visibilitychange', () => {
+      appendDebugLog('info', `visibilitychange hidden=${document.hidden} repeat=${repeatSentence} paused=${player.paused}`);
       if (document.hidden) { stopPrecisionLoop(); saveProgressNow(); persistAll(); ensureKeepAlive(); }
       else { ensureKeepAlive(); if (!player.paused && repeatSentence) startPrecisionLoop(); }
       updateMediaSession();
     });
-    window.addEventListener('focus', () => { ensureKeepAlive(); updateMediaSession(); });
+    window.addEventListener('focus', () => { appendDebugLog('info', 'window focus'); ensureKeepAlive(); updateMediaSession(); });
 
     document.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.repeat) return;
@@ -1770,9 +1866,11 @@
           setImportStatus(last, 'err');
           appendDebugLog('warn', `Native lastStatus: ${last}`);
         }
-      } catch {}
+      } catch (e) {
+        appendDebugLog('warn', `getLastStatus failed: ${e?.message || e}`);
+      }
     });
   </script>
 </body>
 </html>
-<!-- 版本: 第7.1版 (www/index.html - 基于第7版仅补后台 timeupdate 单句循环) -->
+<!-- 版本: 第7.1版+日志 (www/index.html - 保留后台 timeupdate 单句循环与原逻辑，补全全链路运行/报错日志) -->
