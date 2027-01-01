@@ -1,1611 +1,1763 @@
-name: Build Android APK
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>听力复读机</title>
+  <style>
+    :root {
+      --bg: #f4f6f9; --surface: #ffffff; --text: #1e293b; --muted: #64748b;
+      --primary: #2563eb; --primary-soft: #eff6ff; --border: #e2e8f0; --ok: #16a34a; --danger: #dc2626;
+    }
+    [data-theme="dark"] {
+      --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --muted: #94a3b8;
+      --primary: #3b82f6; --primary-soft: #1e3a8a55; --border: #334155; --ok: #22c55e; --danger: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; min-height: 100vh; }
+    header { height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; position: sticky; top: 0; z-index: 20; }
+    .brand { font-weight: 700; font-size: 15px; white-space: nowrap; }
+    .btn { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; white-space: nowrap; }
+    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-active { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); font-weight: 600; }
+    .btn-danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+    main { padding: 10px; display: flex; flex-direction: column; gap: 10px; max-width: 900px; width: 100%; margin: 0 auto; flex: 1; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    .media-stage { position: relative; background: #0b1120; aspect-ratio: 16/9; display: flex; align-items: center; justify-content: center; }
+    video { width: 100%; height: 100%; object-fit: contain; }
+    .blind-overlay { position: absolute; inset: 0; background: #0f172a; color: #94a3b8; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 14px; }
+    .blind-overlay.show { display: flex; }
+    .sub-overlay { position: absolute; bottom: 10px; left: 4%; right: 4%; text-align: center; background: rgba(0,0,0,0.68); color: #fff; padding: 6px 10px; border-radius: 8px; font-size: 15px; line-height: 1.4; pointer-events: none; }
+    .sub-overlay.hidden { display: none; }
+    .wave-box { padding: 10px 12px; }
+    .wave-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; gap: 8px; flex-wrap: wrap; }
+    canvas { width: 100%; height: 64px; background: var(--bg); border-radius: 8px; display: block; cursor: pointer; }
+    .controls { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    .play-btn { width: 48px; height: 48px; border-radius: 50%; border: none; background: var(--primary); color: #fff; font-size: 18px; display: grid; place-items: center; cursor: pointer; }
+    select, input[type="number"] { padding: 5px 7px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 12px; }
+    select { max-width: 200px; }
+    input[type="number"] { width: 68px; }
+    .tune-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--bg); font-size: 11px; color: var(--muted); }
+    .tune-bar label { display: inline-flex; align-items: center; gap: 4px; }
+    .panel-head { padding: 9px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; flex-wrap: wrap; }
+    .status-bar { padding: 6px 12px; font-size: 12px; color: var(--muted); background: var(--bg); border-bottom: 1px solid var(--border); word-break: break-all; }
+    .status-bar.err { color: var(--danger); font-weight: 600; }
+    .status-bar.ok { color: var(--ok); font-weight: 600; }
+    .playlist { max-height: 26vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+    .pl-item { padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid transparent; display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
+    .pl-item.active { background: var(--primary-soft); border-color: var(--primary); }
+    .pl-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pl-path { font-size: 11px; color: var(--muted); }
+    .pl-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .move-btn { padding: 2px 6px; font-size: 11px; line-height: 1.2; }
+    .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); flex-shrink: 0; }
+    .badge.ok { color: var(--ok); border-color: var(--ok); }
+    .list { max-height: 30vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+    .item { padding: 10px; border-radius: 8px; border: 1px solid transparent; background: var(--bg); cursor: pointer; }
+    .item.active { background: var(--primary-soft); border-color: var(--primary); }
+    .item-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 3px; }
+    .item-text { font-size: 14px; line-height: 1.45; }
+    .masked { filter: blur(5px); }
+    .hint { font-size: 11px; color: var(--muted); padding: 0 12px 10px; line-height: 1.5; }
+    .log-panel { margin-top: 4px; }
+    .log-body { max-height: 24vh; overflow-y: auto; padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.45; background: #0b1120; color: #e2e8f0; white-space: pre-wrap; word-break: break-all; }
+    .log-body.collapsed { display: none; }
+    .log-line.err { color: #f87171; }
+    .log-line.warn { color: #fbbf24; }
+    .log-line.info { color: #93c5fd; }
+    .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: rgba(15,23,42,0.92); color: #fff; padding: 8px 14px; border-radius: 999px; font-size: 12px; z-index: 99; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 92vw; text-align: center; }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🎧 听力复读机</div>
+    <div style="display:flex;gap:6px">
+      <input type="file" id="dirInput" webkitdirectory directory multiple hidden />
+      <button class="btn btn-primary" id="pickFolderBtn" onclick="openFolderPicker()">📁 选文件夹</button>
+      <button class="btn" onclick="toggleTheme()">🌙</button>
+    </div>
+  </header>
 
-on:
-  workflow_dispatch:
-  push:
-    branches: [ main ]
+  <main>
+    <div class="card media-stage">
+      <video id="player" playsinline preload="metadata"></video>
+      <div class="blind-overlay" id="blindOverlay"><div>🎧</div><div>盲听模式</div></div>
+      <div class="sub-overlay" id="subOverlay">点击「📁 选文件夹」创建列表（自动匹配字幕与保存进度）</div>
+    </div>
 
-jobs:
-  build:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
+    <div class="card wave-box">
+      <div class="wave-meta">
+        <span id="timeDisplay">00:00.00 / 00:00.00</span>
+        <span id="matchInfo">字幕: 无</span>
+        <span id="speedLabel">倍速 1.0x</span>
+      </div>
+      <canvas id="waveCanvas" width="800" height="64"></canvas>
+    </div>
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
+    <div class="card controls">
+      <div class="row" style="justify-content:center;gap:18px">
+        <button class="btn" onclick="prevSentence()">⏮ 上句</button>
+        <button class="play-btn" id="playBtn" onclick="togglePlay()">▶</button>
+        <button class="btn" onclick="nextSentence()">下句 ⏭</button>
+      </div>
+      <div class="row">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <button class="btn" id="repeatBtn" onclick="toggleRepeatSentence()">🔁 重复当前句</button>
+          <button class="btn" id="trackModeBtn" onclick="toggleTrackLoopMode()">🔁 顺序播放</button>
+          <select id="speedSelect" onchange="setSpeed(parseFloat(this.value))">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="0.8">0.8x</option>
+            <option value="0.9">0.9x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+          <select id="sleepSelect" onchange="setSleepTimer(parseInt(this.value, 10))">
+            <option value="0" selected>定时: 关</option>
+            <option value="15">定时 15 分</option>
+            <option value="30">定时 30 分</option>
+            <option value="45">定时 45 分</option>
+            <option value="60">定时 60 分</option>
+            <option value="90">定时 90 分</option>
+          </select>
+          <span id="sleepCountdown" style="font-size:11px;color:var(--muted)"></span>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn" id="wakeBtn" onclick="toggleWakeLock()">☀️ 防休眠</button>
+          <button class="btn" id="blindBtn" onclick="toggleBlind()">盲听</button>
+          <button class="btn" id="maskBtn" onclick="toggleMask()">遮字</button>
+        </div>
+      </div>
 
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 17
+      <div class="tune-bar">
+        <label>偏移(s)<input type="number" id="subOffsetInput" step="0.05" value="0" onchange="updateTimingConfig()" /></label>
+        <label>首垫(s)<input type="number" id="startPadInput" step="0.02" min="0" max="1" value="0.06" onchange="updateTimingConfig()" /></label>
+        <label>尾垫(s)<input type="number" id="endPadInput" step="0.02" min="0" max="1" value="0.05" onchange="updateTimingConfig()" /></label>
+        <button class="btn btn-active" id="mergeBtn" style="padding:4px 8px;font-size:11px" onclick="toggleMergeSentences()">🧩 整句合并</button>
+        <button class="btn btn-active" id="vadBtn" style="padding:4px 8px;font-size:11px" onclick="toggleAutoVad()">🎯 静音吸附</button>
+        <span id="vadStatus">默认开启</span>
+      </div>
 
-      - name: Setup Android SDK env
-        run: |
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+      <div class="hint">
+        遥控器映射（窗口 560ms）：播放键 1 击播放暂停、2 击单句循环、4 击切换整句合并与静音吸附；有字幕时上下曲键 1 击切句、2 击调速、3 击回 1.0x；无字幕时上下曲键 1 击快退/快进 10s；上下曲键 4 击切上一集/下一集。
+      </div>
+    </div>
 
-      - name: Cache Gradle & Capacitor deps
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.npm
-          key: ${{ runner.os }}-cap6-gradle-v12-${{ hashFiles('package-lock.json', 'package.json', 'www/index.html', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-cap6-gradle-v12-
-            ${{ runner.os }}-cap6-gradle-v11-
-            ${{ runner.os }}-cap6-gradle-v10-
-            ${{ runner.os }}-cap6-gradle-
+    <div class="card">
+      <div class="panel-head">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <strong>📂 播放列表</strong>
+          <select id="listSelect" onchange="switchPlaylist(this.value)"></select>
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="renameCurrentPlaylist()">✏️ 重命名</button>
+          <button class="btn btn-danger" style="padding:3px 8px;font-size:11px" onclick="deleteCurrentPlaylist()">🗑️ 删除</button>
+          <span id="plSummary" style="color:var(--muted);font-size:12px">0 个媒体</span>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="playTrack(trackIdx - 1)">上一集</button>
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="playTrack(trackIdx + 1)">下一集</button>
+        </div>
+      </div>
+      <div class="status-bar" id="importStatus">状态：等待选择文件夹</div>
+      <div class="playlist" id="playlistEl"></div>
+    </div>
 
-      - name: Bootstrap Capacitor Android
-        run: |
-          if [ ! -f package.json ]; then
-            npm init -y
-            npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-            ./node_modules/.bin/cap init "听力复读机" "com.xintingli.repeater" --web-dir www
-            ./node_modules/.bin/cap add android
-          else
-            if [ -f package-lock.json ]; then
-              npm ci --no-audit --no-fund
-            else
-              npm install --no-audit --no-fund
-            fi
-            if [ ! -d node_modules/@capacitor/android ]; then
-              npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-            fi
-            if [ ! -d android ]; then
-              ./node_modules/.bin/cap add android
-            fi
-          fi
+    <div class="card">
+      <div class="list" id="sentenceList"></div>
+    </div>
 
-      - name: Configure Gradle, Manifest & App Name
-        run: |
-          echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
+    <div class="card log-panel">
+      <div class="panel-head">
+        <strong>🪵 调试日志</strong>
+        <div style="display:flex;gap:6px">
+          <button class="btn" style="padding:3px 8px;font-size:11px" id="toggleLogBtn" onclick="toggleLogPanel()">展开</button>
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="copyDebugLogs()">复制</button>
+          <button class="btn btn-danger" style="padding:3px 8px;font-size:11px" onclick="clearDebugLogs()">清空</button>
+        </div>
+      </div>
+      <div class="log-body collapsed" id="debugLogBody"></div>
+    </div>
+  </main>
 
-          BUILD_GRADLE="android/app/build.gradle"
-          if [ -f "$BUILD_GRADLE" ]; then
-            python3 - <<'PY'
-          from pathlib import Path
-          p = Path("android/app/build.gradle")
-          s = p.read_text(encoding="utf-8")
-          deps = [
-              '    implementation "androidx.media:media:1.7.0"',
-              '    implementation "androidx.webkit:webkit:1.12.1"',
-          ]
-          for d in deps:
-              pkg = d.split('"')[1]
-              if pkg not in s:
-                  if "dependencies {" in s:
-                      s = s.replace("dependencies {", "dependencies {\n" + d, 1)
-                  else:
-                      s += "\ndependencies {\n" + d + "\n}\n"
-          p.write_text(s, encoding="utf-8")
-          PY
-          fi
+  <div class="toast" id="toast"></div>
 
-          STRINGS_XML="android/app/src/main/res/values/strings.xml"
-          if [ -f "$STRINGS_XML" ]; then
-            sed -i 's|<string name="app_name">.*</string>|<string name="app_name">听力复读机</string>|g' "$STRINGS_XML"
-          fi
+  <script>
+    const DB_NAME = 'xintingli_db_v1';
+    const STORE_NAME = 'playlists_store';
+    const MAX_DEBUG_LOGS = 200;
+    const MAX_STALL_HEAL = 3;
+    const STALL_DEBOUNCE_MS = 1800;
+    const SEEK_STEP_SEC = 0.15;
 
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ]; then
-            python3 - <<'PY'
-          from pathlib import Path
-          p = Path("android/app/src/main/AndroidManifest.xml")
-          xml = p.read_text(encoding="utf-8")
+    // 300ms 同曲去重 + 尾段停止轻量续播 + code=2 同点熔断参数
+    const STALLED_LOG_DEDUP_MS = 300;
+    const TAIL_GUARD_SEC = 1.5;
+    const MAX_TAIL_HEAL_COUNT = 2;
+    const CODE2_SAME_POINT_EPS = 1.2;
+    const CODE2_WINDOW_MS = 15000;
+    const MAX_CODE2_SAME_POINT = 2;
 
-          perms = [
-              "android.permission.FOREGROUND_SERVICE",
-              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-              "android.permission.WAKE_LOCK",
-              "android.permission.RECEIVE_BOOT_COMPLETED",
-              "android.permission.POST_NOTIFICATIONS",
-              "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
-          ]
-          for perm in perms:
-              tag = f'<uses-permission android:name="{perm}" />'
-              if tag not in xml:
-                  xml = xml.replace("<application", f"    {tag}\n    <application", 1)
+    const player = document.getElementById('player');
+    const canvas = document.getElementById('waveCanvas');
+    const ctx = canvas.getContext('2d');
+    const listEl = document.getElementById('sentenceList');
+    const playlistEl = document.getElementById('playlistEl');
+    const listSelect = document.getElementById('listSelect');
+    const subOverlay = document.getElementById('subOverlay');
+    const matchInfo = document.getElementById('matchInfo');
+    const speedLabel = document.getElementById('speedLabel');
+    const plSummary = document.getElementById('plSummary');
+    const vadStatus = document.getElementById('vadStatus');
+    const trackModeBtn = document.getElementById('trackModeBtn');
+    const mergeBtn = document.getElementById('mergeBtn');
+    const vadBtn = document.getElementById('vadBtn');
+    const sleepSelect = document.getElementById('sleepSelect');
+    const sleepCountdown = document.getElementById('sleepCountdown');
+    const toastEl = document.getElementById('toast');
+    const importStatusEl = document.getElementById('importStatus');
+    const playBtn = document.getElementById('playBtn');
+    const repeatBtn = document.getElementById('repeatBtn');
+    const speedSelect = document.getElementById('speedSelect');
+    const timeDisplay = document.getElementById('timeDisplay');
+    const wakeBtn = document.getElementById('wakeBtn');
+    const blindBtn = document.getElementById('blindBtn');
+    const maskBtn = document.getElementById('maskBtn');
+    const blindOverlay = document.getElementById('blindOverlay');
+    const dirInput = document.getElementById('dirInput');
 
-          if "PlaybackForegroundService" not in xml:
-              svc = (
-                  '        <service\n'
-                  '            android:name=".PlaybackForegroundService"\n'
-                  '            android:enabled="true"\n'
-                  '            android:exported="false"\n'
-                  '            android:foregroundServiceType="mediaPlayback"\n'
-                  '            android:stopWithTask="false" />\n'
-                  '        <receiver\n'
-                  '            android:name=".BootReceiver"\n'
-                  '            android:enabled="true"\n'
-                  '            android:exported="true">\n'
-                  '            <intent-filter>\n'
-                  '                <action android:name="android.intent.action.BOOT_COMPLETED" />\n'
-                  '                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />\n'
-                  '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />\n'
-                  '                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />\n'
-                  '            </intent-filter>\n'
-                  '        </receiver>\n'
-                  '    </application>'
-              )
-              xml = xml.replace("</application>", svc, 1)
+    const MEDIA_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v)$/i;
+    const VIDEO_EXT = /\.(mp4|mkv|webm|mov|m4v)$/i;
+    const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
+    const speedSteps = [0.5, 0.75, 0.8, 0.9, 1, 1.25, 1.5, 2];
 
-          p.write_text(xml, encoding="utf-8")
-          PY
-          fi
+    let playlists = {};
+    let currentListName = '';
+    let trackIdx = -1;
+    let playSeq = 0;
+    let lastPlayTrackTs = 0;
+    let boundaryNavLockUntil = 0;
+    let currentSpeed = 1;
+    let netRetryCount = 0;
+    let lastStallHealPos = -1;
+    let stallHealCount = 0;
+    let lastStalledLogKey = '';
+    let lastStalledLogAt = 0;
+    let healTrackSession = -1;
+    let tailHealCount = 0;
+    let code2History = [];
+    const badTrackBlacklist = new Set();
 
-          cat <<'EOF' > android/build-repos.gradle
-          allprojects {
-              repositories {
-                  google()
-                  mavenCentral()
-                  maven { url 'https://maven.aliyun.com/repository/public' }
-                  maven { url 'https://maven.aliyun.com/repository/google' }
-              }
-              configurations.all {
-                  resolutionStrategy.cacheChangingModulesFor 24, 'hours'
-                  resolutionStrategy.cacheDynamicVersionsFor 24, 'hours'
-              }
+    let rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」创建列表（自动匹配字幕与保存进度）' }];
+    let unmergedRawSentences = rawSentences.slice();
+    let sentences = rawSentences.slice();
+    let hasSubtitles = false;
+    let idx = 0, repeatSentence = false, masked = false;
+    let trackLoopMode = 'sequential';
+    let mergeSentencesMode = true;
+    let autoVadEnabled = true;
+    let vadSnappedForTrack = false;
+    let seekLockUntil = 0;
+    let seekHealTimer = null;
+    let stallHealTimer = null;
+    let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
+    let sleepEndTs = 0;
+    let sleepInterval = null;
+    const debugLogs = [];
+    const peaks = Array.from({ length: 100 }, () => Math.random() * 0.75 + 0.15);
+
+    const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+    function formatLogTs(d = new Date()) {
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+    }
+
+    function renderDebugLogs() {
+      const el = document.getElementById('debugLogBody');
+      if (!el) return;
+      el.innerHTML = debugLogs.map((entry) =>
+        `<div class="log-line ${entry.level}">[${entry.ts}] [${entry.level.toUpperCase()}] ${escapeHtml(entry.msg)}</div>`
+      ).join('');
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function appendDebugLog(level, msg) {
+      const text = String(msg ?? '');
+      debugLogs.push({ ts: formatLogTs(), level, msg: text });
+      if (debugLogs.length > MAX_DEBUG_LOGS) debugLogs.shift();
+      renderDebugLogs();
+      if (level === 'err') console.error(text);
+      else if (level === 'warn') console.warn(text);
+    }
+
+    function shouldLogStalledEvent(trackIndex, kind) {
+      const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const key = `${trackIndex}:${kind}`;
+      if (key === lastStalledLogKey && (now - lastStalledLogAt) < STALLED_LOG_DEDUP_MS) {
+        return false;
+      }
+      lastStalledLogKey = key;
+      lastStalledLogAt = now;
+      return true;
+    }
+
+    function resetTrackGuard(trackIndex) {
+      healTrackSession = trackIndex;
+      tailHealCount = 0;
+      code2History = [];
+      lastStalledLogKey = '';
+      lastStalledLogAt = 0;
+    }
+
+    function isNearTrackTail(mediaEl) {
+      if (!mediaEl) return false;
+      const dur = Number(mediaEl.duration);
+      const pos = Number(mediaEl.currentTime);
+      if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(pos)) return false;
+      return (dur - pos) <= TAIL_GUARD_SEC;
+    }
+
+    function canRunNudgeAndResume(mediaEl, trackIndex, reason) {
+      if (!mediaEl || trackIndex < 0 || trackIndex !== healTrackSession) return false;
+      if (badTrackBlacklist.has(trackIndex)) return false;
+      const pos = Number(mediaEl.currentTime);
+      const dur = Number(mediaEl.duration);
+      if (!Number.isFinite(pos) || pos < 0) return false;
+      if (Number.isFinite(dur) && dur > 0 && pos > dur + 0.5) return false;
+      if (isNearTrackTail(mediaEl) || reason === 'jump-tail') {
+        tailHealCount += 1;
+        if (tailHealCount > MAX_TAIL_HEAL_COUNT) {
+          appendDebugLog('warn', `尾段停止轻量续播 #${trackIndex + 1} pos=${pos.toFixed(2)} count=${tailHealCount}`);
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function handleCode2WithCircuitBreaker(mediaEl, trackIndex, srcUrl) {
+      const now = Date.now();
+      const pos = Number(mediaEl?.currentTime || 0);
+      code2History = code2History.filter(
+        item => item.track === trackIndex && (now - item.at) <= CODE2_WINDOW_MS
+      );
+      const samePointCount = code2History.filter(
+        item => Math.abs(item.pos - pos) <= CODE2_SAME_POINT_EPS
+      ).length;
+      code2History.push({ track: trackIndex, pos, at: now });
+      if (samePointCount >= MAX_CODE2_SAME_POINT) {
+        badTrackBlacklist.add(trackIndex);
+        appendDebugLog('err', `code=2 同点熔断 #${trackIndex + 1} pos=${pos.toFixed(2)} (停止续播) src=${srcUrl || ''}`);
+        try { mediaEl?.pause?.(); } catch {}
+        return { action: 'stop', resumePos: pos };
+      }
+      const safeResume = isNearTrackTail(mediaEl) ? Math.max(0, pos - 0.2) : pos;
+      appendDebugLog('warn', `code=2 安全恢复 #${trackIndex + 1} ${pos.toFixed(2)} -> ${safeResume.toFixed(2)}`);
+      return { action: 'retry', resumePos: safeResume };
+    }
+
+    function toggleLogPanel() {
+      const el = document.getElementById('debugLogBody');
+      const btn = document.getElementById('toggleLogBtn');
+      if (!el || !btn) return;
+      const collapsed = el.classList.toggle('collapsed');
+      btn.textContent = collapsed ? '展开' : '收起';
+    }
+
+    async function copyDebugLogs() {
+      const text = debugLogs.map((e) => `[${e.ts}] [${e.level.toUpperCase()}] ${e.msg}`).join('\n');
+      if (!text) { showToast('暂无日志'); return; }
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('日志已复制');
+      } catch {
+        showToast('剪贴板不可用，可长按日志区复制');
+      }
+    }
+
+    function clearDebugLogs() {
+      debugLogs.length = 0;
+      renderDebugLogs();
+      showToast('日志已清空');
+    }
+
+    let toastTimer = null;
+    function setImportStatus(msg, level = '') {
+      importStatusEl.textContent = '状态：' + msg;
+      importStatusEl.className = 'status-bar' + (level ? ' ' + level : '');
+      appendDebugLog(level === 'err' ? 'err' : 'info', msg);
+    }
+    window.setImportStatus = setImportStatus;
+
+    window.addEventListener('error', (e) => {
+      const msg = `JS异常: ${e.message || e.type || 'unknown'} @ ${e.filename || ''}:${e.lineno || 0}`;
+      appendDebugLog('err', msg);
+      try { importStatusEl.textContent = '状态：' + msg; importStatusEl.className = 'status-bar err'; } catch {}
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const r = e?.reason;
+      const msg = `Promise异常: ${r?.message || r || 'unknown'}`;
+      appendDebugLog('err', msg);
+      try { importStatusEl.textContent = '状态：' + msg; importStatusEl.className = 'status-bar err'; } catch {}
+    });
+
+    function showToast(msg, duration = 4500) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), duration);
+    }
+
+    function isAbortError(e) {
+      const msg = String(e?.message || e || '');
+      const hit = e?.name === 'AbortError'
+        || msg.includes('interrupted by a new load request')
+        || msg.includes('interrupted by a call to pause()');
+      if (hit && !msg.includes('interrupted by a new load request')) {
+        appendDebugLog('warn', `过滤播放中断: ${msg}`);
+      }
+      return hit;
+    }
+
+    const natCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+    const stripExt = (name) => name.replace(/\.[^.]+$/, '');
+    const normStem = (name) => stripExt(name).toLowerCase().replace(/[\s._-]+/g, '');
+    const fmt = (s) => !isFinite(s) ? '00:00.00' :
+      `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
+
+    function formatSleepRemain(ms) {
+      const totalSec = Math.max(0, Math.ceil(ms / 1000));
+      const m = Math.floor(totalSec / 60);
+      const s = totalSec % 60;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    function setSleepTimer(minutes) {
+      if (sleepInterval) { clearInterval(sleepInterval); sleepInterval = null; }
+      const mins = Number(minutes) || 0;
+      if (mins <= 0) {
+        sleepEndTs = 0;
+        sleepSelect.value = '0';
+        sleepCountdown.textContent = '';
+        return;
+      }
+      sleepEndTs = Date.now() + mins * 60 * 1000;
+      const tick = () => {
+        const remain = sleepEndTs - Date.now();
+        if (remain <= 0) {
+          clearInterval(sleepInterval);
+          sleepInterval = null;
+          sleepEndTs = 0;
+          sleepSelect.value = '0';
+          sleepCountdown.textContent = '';
+          player.pause();
+          saveProgressNow();
+          persistAll();
+          showToast('定时播放结束，已暂停');
+          return;
+        }
+        sleepCountdown.textContent = `剩 ${formatSleepRemain(remain)}`;
+      };
+      tick();
+      sleepInterval = setInterval(tick, 1000);
+      showToast(`已设置 ${mins} 分钟后自动暂停`);
+    }
+
+    function resolveTrackUrl(item) {
+      if (!item) return '';
+      if (item.file) return '';
+      if (item.id && window.AndroidBridge?.getMediaUrl) {
+        try {
+          const fresh = window.AndroidBridge.getMediaUrl(item.id);
+          if (fresh) {
+            item.url = fresh;
+            return fresh;
           }
-          EOF
-          if [ -f android/build.gradle ] && ! grep -q "build-repos.gradle" android/build.gradle; then
-            echo 'apply from: "build-repos.gradle"' >> android/build.gradle
-          fi
+        } catch {}
+      }
+      return item.url || '';
+    }
 
-          cat <<'EOF' > android/gradle.properties
-          org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
-          org.gradle.caching=true
-          org.gradle.parallel=true
-          android.useAndroidX=true
-          android.enableJetifier=true
-          EOF
+    function hasNativeBridge() {
+      return Boolean(window.AndroidBridge && typeof window.AndroidBridge.pickFolder === 'function');
+    }
 
-      - name: Write Native Bridge Sources
-        run: |
-          mkdir -p android/app/src/main/java/com/xintingli/repeater
+    async function openFolderPicker(retry = 0) {
+      const hasBridge = hasNativeBridge();
+      const capPlugin = window.Capacitor?.Plugins?.FolderPicker;
+      const hasCap = Boolean(capPlugin && typeof capPlugin.pickFolder === 'function');
+      appendDebugLog('info', `openFolderPicker retry=${retry} bridge=${hasBridge} cap=${hasCap}`);
 
-          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/FolderPickerPlugin.java
-          package com.xintingli.repeater;
-
-          import android.app.Activity;
-
-          import com.getcapacitor.Plugin;
-          import com.getcapacitor.PluginCall;
-          import com.getcapacitor.PluginMethod;
-          import com.getcapacitor.annotation.CapacitorPlugin;
-
-          @CapacitorPlugin(name = "FolderPicker")
-          public class FolderPickerPlugin extends Plugin {
-              @PluginMethod
-              public void pickFolder(PluginCall call) {
-                  Activity activity = getActivity();
-                  MainActivity target = MainActivity.getActiveInstance();
-                  if (target == null && activity instanceof MainActivity) {
-                      target = (MainActivity) activity;
-                  }
-                  if (target == null) {
-                      call.reject("Activity unavailable");
-                      return;
-                  }
-                  final MainActivity host = target;
-                  host.runOnUiThread(() -> {
-                      try {
-                          host.openFolderPickerNative();
-                          call.resolve();
-                      } catch (Exception e) {
-                          call.reject(e.getMessage());
-                      }
-                  });
-              }
-
-              @PluginMethod
-              public void pickFiles(PluginCall call) {
-                  Activity activity = getActivity();
-                  MainActivity target = MainActivity.getActiveInstance();
-                  if (target == null && activity instanceof MainActivity) {
-                      target = (MainActivity) activity;
-                  }
-                  if (target == null) {
-                      call.reject("Activity unavailable");
-                      return;
-                  }
-                  final MainActivity host = target;
-                  host.runOnUiThread(() -> {
-                      try {
-                          host.openMultiFilePickerNative();
-                          call.resolve();
-                      } catch (Exception e) {
-                          call.reject(e.getMessage());
-                      }
-                  });
-              }
+      if (hasBridge) {
+        setImportStatus('调用原生桥目录选择器...');
+        try {
+          window.AndroidBridge.pickFolder();
+          return;
+        } catch (e) {
+          const msg = String(e?.message || e || '未知错误');
+          setImportStatus(`原生桥调用失败: ${msg}`, 'err');
+          showToast('原生桥调用失败: ' + msg, 6000);
+          return;
+        }
+      }
+      if (hasCap) {
+        setImportStatus('调用原生插件目录选择器...');
+        try {
+          await capPlugin.pickFolder();
+          return;
+        } catch (e) {
+          const msg = String(e?.message || e || '');
+          if (!msg.toLowerCase().includes('cancel')) {
+            setImportStatus('插件调用失败: ' + msg, 'err');
+            showToast('插件调用失败: ' + msg, 6000);
+          } else {
+            setImportStatus('已取消选择');
           }
-          EOF
-
-          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/BootReceiver.java
-          package com.xintingli.repeater;
-
-          import android.content.BroadcastReceiver;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.os.Build;
-
-          public class BootReceiver extends BroadcastReceiver {
-              @Override
-              public void onReceive(Context context, Intent intent) {
-                  if (context == null || intent == null) return;
-                  String action = intent.getAction();
-                  if (action == null) return;
-
-                  boolean ok = Intent.ACTION_BOOT_COMPLETED.equals(action)
-                          || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
-                          || "android.intent.action.QUICKBOOT_POWERON".equals(action)
-                          || "com.htc.intent.action.QUICKBOOT_POWERON".equals(action);
-                  if (!ok) return;
-
-                  try {
-                      Intent svc = new Intent(context, PlaybackForegroundService.class);
-                      svc.putExtra("from_boot", true);
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                          try {
-                              context.startForegroundService(svc);
-                          } catch (Exception e) {
-                              context.startService(svc);
-                          }
-                      } else {
-                          context.startService(svc);
-                      }
-                  } catch (Exception ignored) {}
-              }
-          }
-          EOF
-
-          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/PlaybackForegroundService.java
-          package com.xintingli.repeater;
-
-          import android.app.AlarmManager;
-          import android.app.Notification;
-          import android.app.NotificationChannel;
-          import android.app.NotificationManager;
-          import android.app.PendingIntent;
-          import android.app.Service;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.SharedPreferences;
-          import android.content.pm.ServiceInfo;
-          import android.os.Binder;
-          import android.os.Build;
-          import android.os.IBinder;
-          import android.os.PowerManager;
-          import android.os.SystemClock;
-          import android.support.v4.media.MediaMetadataCompat;
-          import android.support.v4.media.session.MediaSessionCompat;
-          import android.support.v4.media.session.PlaybackStateCompat;
-          import android.view.KeyEvent;
-
-          import androidx.core.app.NotificationCompat;
-          import androidx.media.app.NotificationCompat.MediaStyle;
-
-          public class PlaybackForegroundService extends Service {
-              public static final String CHANNEL_ID = "xintingli_media_keepalive";
-              public static final int NOTIF_ID = 1001;
-              private static final String PREF = "xintingli_playback_pref";
-              private static final long WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L;
-
-              private final IBinder binder = new LocalBinder();
-              private MediaSessionCompat mediaSession;
-              private PowerManager.WakeLock wakeLock;
-
-              private boolean currentPlaying = false;
-              private String currentTitle = "听力复读机";
-              private String currentArtist = "";
-              private long lastNotifyTs = 0L;
-
-              public class LocalBinder extends Binder {
-                  public PlaybackForegroundService getService() {
-                      return PlaybackForegroundService.this;
-                  }
-              }
-
-              @Override
-              public void onCreate() {
-                  super.onCreate();
-                  initWakeLock();
-                  createChannel();
-                  Notification n = buildNotification(false, currentTitle, currentArtist);
-                  try {
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                          startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-                      } else {
-                          startForeground(NOTIF_ID, n);
-                      }
-                  } catch (Exception ignored) {
-                      try { startForeground(NOTIF_ID, n); } catch (Exception ignored2) {}
-                  }
-                  initMediaSession();
-                  restoreLastState();
-              }
-
-              private void initWakeLock() {
-                  try {
-                      PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                      if (pm != null) {
-                          wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xintingli:playback_wl");
-                          wakeLock.setReferenceCounted(false);
-                      }
-                  } catch (Exception ignored) {}
-              }
-
-              private void syncWakeLock(boolean playing) {
-                  if (wakeLock == null) return;
-                  try {
-                      if (playing) {
-                          if (wakeLock.isHeld()) {
-                              try { wakeLock.release(); } catch (Exception ignored) {}
-                          }
-                          wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
-                      } else if (wakeLock.isHeld()) {
-                          wakeLock.release();
-                      }
-                  } catch (Exception ignored) {}
-              }
-
-              private void initMediaSession() {
-                  try {
-                      mediaSession = new MediaSessionCompat(this, "XintingliMediaSession");
-                      mediaSession.setFlags(
-                              MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS
-                                      | MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
-                      );
-                      mediaSession.setCallback(new MediaSessionCompat.Callback() {
-                          @Override public void onPlay()  { MainActivity.dispatchKeyFromService("MediaPlay"); }
-                          @Override public void onPause() { MainActivity.dispatchKeyFromService("MediaPause"); }
-                          @Override public void onStop()  { MainActivity.dispatchKeyFromService("MediaPause"); }
-                          @Override public void onSkipToPrevious() { MainActivity.dispatchKeyFromService("MediaTrackPrevious"); }
-                          @Override public void onSkipToNext()     { MainActivity.dispatchKeyFromService("MediaTrackNext"); }
-
-                          @Override
-                          public boolean onMediaButtonEvent(Intent mediaButtonEvent) {
-                              if (mediaButtonEvent != null && Intent.ACTION_MEDIA_BUTTON.equals(mediaButtonEvent.getAction())) {
-                                  KeyEvent ke = mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
-                                  if (ke != null && ke.getAction() == KeyEvent.ACTION_DOWN) {
-                                      String code = MainActivity.mapMediaKeyCode(ke.getKeyCode());
-                                      if (code != null) {
-                                          MainActivity.dispatchKeyFromService(code);
-                                          return true;
-                                      }
-                                  }
-                              }
-                              return super.onMediaButtonEvent(mediaButtonEvent);
-                          }
-                      });
-                      updatePlaybackState(false);
-                      mediaSession.setActive(true);
-                  } catch (Exception ignored) {}
-              }
-
-              private void updatePlaybackState(boolean playing) {
-                  if (mediaSession == null) return;
-                  try {
-                      long actions = PlaybackStateCompat.ACTION_PLAY
-                              | PlaybackStateCompat.ACTION_PAUSE
-                              | PlaybackStateCompat.ACTION_PLAY_PAUSE
-                              | PlaybackStateCompat.ACTION_STOP
-                              | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
-                              | PlaybackStateCompat.ACTION_SKIP_TO_NEXT;
-                      int state = playing ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
-                      PlaybackStateCompat pb = new PlaybackStateCompat.Builder()
-                              .setActions(actions)
-                              .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, playing ? 1.0f : 0.0f)
-                              .build();
-                      mediaSession.setPlaybackState(pb);
-                  } catch (Exception ignored) {}
-              }
-
-              private void createChannel() {
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      try {
-                          NotificationChannel ch = new NotificationChannel(
-                                  CHANNEL_ID,
-                                  "后台播放与遥控",
-                                  NotificationManager.IMPORTANCE_LOW
-                          );
-                          ch.setShowBadge(false);
-                          ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-                          ch.setSound(null, null);
-                          NotificationManager nm = getSystemService(NotificationManager.class);
-                          if (nm != null) nm.createNotificationChannel(ch);
-                      } catch (Exception ignored) {}
-                  }
-              }
-
-              private PendingIntent actionIntent(String keyCode, int reqCode) {
-                  Intent i = new Intent(this, PlaybackForegroundService.class);
-                  i.putExtra("key_code", keyCode);
-                  int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                      flags |= PendingIntent.FLAG_IMMUTABLE;
-                  }
-                  return PendingIntent.getService(this, reqCode, i, flags);
-              }
-
-              private PendingIntent contentIntent() {
-                  Intent i = new Intent(this, MainActivity.class);
-                  i.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                  int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                      flags |= PendingIntent.FLAG_IMMUTABLE;
-                  }
-                  return PendingIntent.getActivity(this, 1099, i, flags);
-              }
-
-              private Notification buildNotification(boolean playing, String title, String text) {
-                  NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                          .setContentTitle(title != null && !title.isEmpty() ? title : "听力复读机")
-                          .setContentText((playing ? "播放中 · " : "已暂停 · ") + (text != null ? text : ""))
-                          .setSmallIcon(android.R.drawable.ic_media_play)
-                          .setContentIntent(contentIntent())
-                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                          .setPriority(NotificationCompat.PRIORITY_LOW)
-                          .setOngoing(true)
-                          .setOnlyAlertOnce(true)
-                          .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-                          .addAction(android.R.drawable.ic_media_previous, "上句", actionIntent("MediaTrackPrevious", 1002))
-                          .addAction(
-                                  playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                                  playing ? "暂停" : "播放",
-                                  actionIntent("MediaPlayPause", 1003)
-                          )
-                          .addAction(android.R.drawable.ic_media_next, "下句", actionIntent("MediaTrackNext", 1004));
-
-                  if (mediaSession != null) {
-                      builder.setStyle(new MediaStyle()
-                              .setMediaSession(mediaSession.getSessionToken())
-                              .setShowActionsInCompactView(0, 1, 2));
-                  }
-                  return builder.build();
-              }
-
-              public void attachActivity(MainActivity activity) {
-              }
-
-              public void updateState(boolean playing, String title, String artist) {
-                  String nextTitle = (title != null && !title.isEmpty()) ? title : "听力复读机";
-                  String nextArtist = artist != null ? artist : "";
-                  boolean stateChanged = (playing != currentPlaying)
-                          || !nextTitle.equals(currentTitle)
-                          || !nextArtist.equals(currentArtist);
-                  if (!stateChanged) return;
-
-                  long now = SystemClock.uptimeMillis();
-                  if ((now - lastNotifyTs) < 800L) return;
-
-                  currentPlaying = playing;
-                  currentTitle = nextTitle;
-                  currentArtist = nextArtist;
-                  lastNotifyTs = now;
-                  syncWakeLock(playing);
-                  persistState();
-
-                  if (mediaSession != null) {
-                      try {
-                          MediaMetadataCompat meta = new MediaMetadataCompat.Builder()
-                                  .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
-                                  .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentArtist)
-                                  .build();
-                          mediaSession.setMetadata(meta);
-                          mediaSession.setActive(true);
-                          updatePlaybackState(playing);
-                      } catch (Exception ignored) {}
-                  }
-
-                  try {
-                      Notification n = buildNotification(playing, currentTitle, currentArtist);
-                      NotificationManager nm = getSystemService(NotificationManager.class);
-                      if (nm != null) nm.notify(NOTIF_ID, n);
-                  } catch (Exception ignored) {}
-              }
-
-              private void persistState() {
-                  try {
-                      SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
-                      sp.edit()
-                              .putBoolean("playing", currentPlaying)
-                              .putString("title", currentTitle)
-                              .putString("artist", currentArtist)
-                              .putLong("ts", System.currentTimeMillis())
-                              .apply();
-                  } catch (Exception ignored) {}
-              }
-
-              private void restoreLastState() {
-                  try {
-                      SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
-                      boolean wasPlaying = sp.getBoolean("playing", false);
-                      String title = sp.getString("title", "听力复读机");
-                      String artist = sp.getString("artist", "");
-                      if (wasPlaying) {
-                          currentPlaying = true;
-                          currentTitle = title;
-                          currentArtist = artist;
-                          syncWakeLock(true);
-                          updatePlaybackState(true);
-                          try {
-                              Notification n = buildNotification(true, title, artist);
-                              NotificationManager nm = getSystemService(NotificationManager.class);
-                              if (nm != null) nm.notify(NOTIF_ID, n);
-                          } catch (Exception ignored) {}
-                      }
-                  } catch (Exception ignored) {}
-              }
-
-              @Override
-              public int onStartCommand(Intent intent, int flags, int startId) {
-                  if (intent != null) {
-                      if (intent.hasExtra("key_code")) {
-                          MainActivity.dispatchKeyFromService(intent.getStringExtra("key_code"));
-                      }
-                      if (intent.getBooleanExtra("from_boot", false)
-                              || intent.getBooleanExtra("from_restart", false)) {
-                          try {
-                              Notification n = buildNotification(currentPlaying, currentTitle, currentArtist);
-                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                  startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-                              } else {
-                                  startForeground(NOTIF_ID, n);
-                              }
-                          } catch (Exception ignored) {}
-                      }
-                  }
-                  return START_STICKY;
-              }
-
-              @Override
-              public void onTaskRemoved(Intent rootIntent) {
-                  super.onTaskRemoved(rootIntent);
-                  scheduleRestart(1500L);
-              }
-
-              private void scheduleRestart(long delayMs) {
-                  try {
-                      Intent restart = new Intent(getApplicationContext(), PlaybackForegroundService.class);
-                      restart.putExtra("from_restart", true);
-                      PendingIntent pi = PendingIntent.getService(
-                              getApplicationContext(),
-                              1098,
-                              restart,
-                              Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                                      ? PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE
-                                      : PendingIntent.FLAG_ONE_SHOT
-                      );
-                      AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-                      if (am != null) {
-                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                              am.setExactAndAllowWhileIdle(
-                                      AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                                      SystemClock.elapsedRealtime() + delayMs,
-                                      pi
-                              );
-                          } else {
-                              am.set(
-                                      AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                                      SystemClock.elapsedRealtime() + delayMs,
-                                      pi
-                              );
-                          }
-                      }
-                  } catch (Exception ignored) {}
-              }
-
-              @Override
-              public IBinder onBind(Intent intent) {
-                  return binder;
-              }
-
-              @Override
-              public void onDestroy() {
-                  syncWakeLock(false);
-                  if (mediaSession != null) {
-                      try {
-                          mediaSession.setActive(false);
-                          mediaSession.release();
-                      } catch (Exception ignored) {}
-                      mediaSession = null;
-                  }
-                  super.onDestroy();
-              }
-          }
-          EOF
-
-          cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/MainActivity.java
-          package com.xintingli.repeater;
-
-          import android.Manifest;
-          import android.content.ClipData;
-          import android.content.ComponentName;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.ServiceConnection;
-          import android.content.pm.PackageManager;
-          import android.database.Cursor;
-          import android.net.Uri;
-          import android.os.Build;
-          import android.os.Bundle;
-          import android.os.Handler;
-          import android.os.IBinder;
-          import android.os.Looper;
-          import android.os.SystemClock;
-          import android.provider.DocumentsContract;
-          import android.provider.OpenableColumns;
-          import android.view.KeyEvent;
-          import android.webkit.JavascriptInterface;
-          import android.webkit.WebResourceRequest;
-          import android.webkit.WebResourceResponse;
-          import android.webkit.WebSettings;
-          import android.webkit.WebView;
-
-          import androidx.activity.result.ActivityResultLauncher;
-          import androidx.activity.result.contract.ActivityResultContracts;
-          import androidx.core.content.ContextCompat;
-
-          import com.getcapacitor.BridgeActivity;
-          import com.getcapacitor.BridgeWebViewClient;
-
-          import org.json.JSONArray;
-          import org.json.JSONObject;
-
-          import java.io.ByteArrayInputStream;
-          import java.io.File;
-          import java.io.FileInputStream;
-          import java.io.FileOutputStream;
-          import java.io.IOException;
-          import java.io.InputStream;
-          import java.io.OutputStream;
-          import java.io.RandomAccessFile;
-          import java.lang.ref.WeakReference;
-          import java.net.URLDecoder;
-          import java.nio.charset.StandardCharsets;
-          import java.util.ArrayList;
-          import java.util.Arrays;
-          import java.util.Comparator;
-          import java.util.HashMap;
-          import java.util.List;
-          import java.util.Locale;
-          import java.util.Map;
-          import java.util.UUID;
-          import java.util.concurrent.ConcurrentHashMap;
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
-
-          public class MainActivity extends BridgeActivity {
-              private static final long SAME_KEY_DEDUP_MS = 350L;
-              private static final String MEDIA_DOMAIN = "appassets.androidplatform.net";
-              private static final int MAX_CACHE_BATCHES = 5;
-
-              private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
-              private static final List<String> pendingKeys = new ArrayList<>();
-
-              public static MainActivity getActiveInstance() {
-                  return activeInstance.get();
-              }
-
-              private final Handler mainHandler = new Handler(Looper.getMainLooper());
-              private final ExecutorService ioPool = Executors.newCachedThreadPool();
-              private final Map<String, Long> lastKeyTs = new HashMap<>();
-              private final ConcurrentHashMap<String, File> mediaCache = new ConcurrentHashMap<>();
-
-              private PlaybackForegroundService mediaService;
-              private boolean bound = false;
-              private boolean binding = false;
-              private boolean bridgeRegistered = false;
-              private boolean webViewClientInstalled = false;
-              private boolean lastBridgePlaying = false;
-              private String lastBridgeTitle = "";
-              private String lastBridgeArtist = "";
-              private String queuedKeyForWeb = null;
-              private boolean keyFlushScheduled = false;
-              private volatile String pendingFolderName = null;
-              private volatile String pendingFolderJson = null;
-              private volatile String lastStatusMsg = "";
-              private File cacheBaseDir;
-
-              private ActivityResultLauncher<String> notifPermissionLauncher;
-              private ActivityResultLauncher<Intent> folderLauncher;
-              private ActivityResultLauncher<Intent> multiFileLauncher;
-
-              private final ServiceConnection serviceConn = new ServiceConnection() {
-                  @Override
-                  public void onServiceConnected(ComponentName name, IBinder binder) {
-                      PlaybackForegroundService.LocalBinder b = (PlaybackForegroundService.LocalBinder) binder;
-                      mediaService = b.getService();
-                      bound = true;
-                      binding = false;
-                      mediaService.attachActivity(MainActivity.this);
-                      if (!lastBridgeTitle.isEmpty() || lastBridgePlaying) {
-                          mediaService.updateState(lastBridgePlaying, lastBridgeTitle, lastBridgeArtist);
-                      }
-                  }
-
-                  @Override
-                  public void onServiceDisconnected(ComponentName name) {
-                      bound = false;
-                      binding = false;
-                      mediaService = null;
-                  }
-              };
-
-              @Override
-              public void onCreate(Bundle savedInstanceState) {
-                  activeInstance = new WeakReference<>(this);
-                  cacheBaseDir = new File(getCacheDir(), "xintingli_trees");
-                  if (!cacheBaseDir.exists()) cacheBaseDir.mkdirs();
-                  notifPermissionLauncher = registerForActivityResult(
-                          new ActivityResultContracts.RequestPermission(),
-                          granted -> {}
-                  );
-                  folderLauncher = registerForActivityResult(
-                          new ActivityResultContracts.StartActivityForResult(),
-                          result -> handleFolderResult(result.getResultCode(), result.getData())
-                  );
-                  multiFileLauncher = registerForActivityResult(
-                          new ActivityResultContracts.StartActivityForResult(),
-                          result -> handleMultiFileResult(result.getResultCode(), result.getData())
-                  );
-                  registerPlugin(FolderPickerPlugin.class);
-                  super.onCreate(savedInstanceState);
-                  requestPostNotificationsIfNeeded();
-                  scheduleBridgeAttach();
-                  mainHandler.postDelayed(this::ensureServiceBoundOnce, 600);
-              }
-
-              private void pruneOldCacheBatches() {
-                  if (cacheBaseDir == null || !cacheBaseDir.isDirectory()) return;
-                  File[] dirs = cacheBaseDir.listFiles(File::isDirectory);
-                  if (dirs == null || dirs.length <= MAX_CACHE_BATCHES) return;
-                  Arrays.sort(dirs, Comparator.comparingLong(File::lastModified));
-                  int removeCount = dirs.length - MAX_CACHE_BATCHES;
-                  for (int i = 0; i < removeCount; i++) {
-                      deleteRecursive(dirs[i]);
-                  }
-              }
-
-              private void deleteRecursive(File f) {
-                  if (f == null || !f.exists()) return;
-                  if (f.isDirectory()) {
-                      File[] children = f.listFiles();
-                      if (children != null) {
-                          for (File c : children) deleteRecursive(c);
-                      }
-                  }
-                  try { f.delete(); } catch (Exception ignored) {}
-              }
-
-              private void scheduleBridgeAttach() {
-                  registerNativeBridgeNow();
-                  mainHandler.postDelayed(this::registerNativeBridgeNow, 250);
-                  mainHandler.postDelayed(this::registerNativeBridgeNow, 900);
-              }
-
-              private void requestPostNotificationsIfNeeded() {
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                      try {
-                          if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                                  != PackageManager.PERMISSION_GRANTED && notifPermissionLauncher != null) {
-                              notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
-                          }
-                      } catch (Exception ignored) {}
-                  }
-              }
-
-              @Override
-              public void onStart() {
-                  super.onStart();
-                  activeInstance = new WeakReference<>(this);
-                  scheduleBridgeAttach();
-              }
-
-              @Override
-              public void onResume() {
-                  super.onResume();
-                  activeInstance = new WeakReference<>(this);
-                  scheduleBridgeAttach();
-                  flushPendingFolderToWeb();
-                  if (!bound && !binding) {
-                      ensureServiceBoundOnce();
-                  }
-              }
-
-              @Override
-              protected void onNewIntent(Intent intent) {
-                  super.onNewIntent(intent);
-                  activeInstance = new WeakReference<>(this);
-                  scheduleBridgeAttach();
-              }
-
-              public void openFolderPickerNative() {
-                  runOnUiThread(() -> {
-                      if (folderLauncher == null) {
-                          lastStatusMsg = "folderLauncher 未初始化";
-                          return;
-                      }
-                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                      intent.addFlags(
-                              Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                      | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                      );
-                      try {
-                          folderLauncher.launch(intent);
-                      } catch (Exception e) {
-                          lastStatusMsg = "拉起目录选择器失败: " + e.getMessage();
-                          WebView wv = getBridge() != null ? getBridge().getWebView() : null;
-                          if (wv != null) {
-                              wv.evaluateJavascript(
-                                      "window.setImportStatus && window.setImportStatus(" + JSONObject.quote(lastStatusMsg) + ", 'err');",
-                                      null
-                              );
-                          }
-                      }
-                  });
-              }
-
-              public void openMultiFilePickerNative() {
-                  runOnUiThread(() -> {
-                      if (multiFileLauncher == null) {
-                          lastStatusMsg = "multiFileLauncher 未初始化";
-                          return;
-                      }
-                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                      intent.addCategory(Intent.CATEGORY_OPENABLE);
-                      intent.setType("*/*");
-                      intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                      intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                              "audio/*", "video/*", "text/*", "application/octet-stream"
-                      });
-                      intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                      try {
-                          multiFileLauncher.launch(intent);
-                      } catch (Exception e) {
-                          lastStatusMsg = "拉起多文件选择器失败: " + e.getMessage();
-                      }
-                  });
-              }
-
-              private void handleMultiFileResult(int resultCode, Intent data) {
-                  if (resultCode != RESULT_OK || data == null) return;
-                  List<Uri> uris = new ArrayList<>();
-                  if (data.getClipData() != null) {
-                      ClipData cd = data.getClipData();
-                      for (int i = 0; i < cd.getItemCount(); i++) {
-                          Uri u = cd.getItemAt(i).getUri();
-                          if (u != null) uris.add(u);
-                      }
-                  } else if (data.getData() != null) {
-                      uris.add(data.getData());
-                  }
-                  if (uris.isEmpty()) return;
-                  ioPool.execute(() -> importPickedFiles(uris));
-              }
-
-              private String queryDisplayName(Uri uri) {
-                  try (Cursor c = getContentResolver().query(
-                          uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null
-                  )) {
-                      if (c != null && c.moveToFirst()) {
-                          String n = c.getString(0);
-                          if (n != null && !n.trim().isEmpty()) return n.trim();
-                      }
-                  } catch (Exception ignored) {}
-                  String seg = uri.getLastPathSegment();
-                  return (seg != null && !seg.isEmpty()) ? seg : "file";
-              }
-
-              private void importPickedFiles(List<Uri> uris) {
-                  pruneOldCacheBatches();
-                  String batchId = UUID.randomUUID().toString();
-                  File cacheRoot = new File(cacheBaseDir, batchId);
-                  if (!cacheRoot.exists()) cacheRoot.mkdirs();
-                  JSONArray arr = new JSONArray();
-                  for (Uri uri : uris) {
-                      String name = queryDisplayName(uri);
-                      if (!isSupported(name)) continue;
-                      try {
-                          String id = UUID.randomUUID().toString();
-                          String safeFileName = id + "_" + name.replaceAll("[/\\\\]", "_");
-                          File outFile = new File(cacheRoot, safeFileName);
-                          try (InputStream in = getContentResolver().openInputStream(uri);
-                               OutputStream os = new FileOutputStream(outFile)) {
-                              if (in == null) continue;
-                              byte[] buf = new byte[65536];
-                              int n;
-                              while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
-                          }
-                          if (!outFile.exists() || outFile.length() <= 0L) continue;
-                          mediaCache.put(id, outFile);
-                          String httpUrl = "https://" + MEDIA_DOMAIN + "/media/" + batchId + "/" + Uri.encode(safeFileName);
-                          JSONObject obj = new JSONObject();
-                          obj.put("id", id);
-                          obj.put("name", name);
-                          obj.put("relPath", name);
-                          obj.put("mime", guessMime(name));
-                          obj.put("url", httpUrl);
-                          arr.put(obj);
-                      } catch (Exception ignored) {}
-                  }
-                  if (arr.length() > 0) {
-                      pendingFolderName = "多选导入";
-                      pendingFolderJson = arr.toString();
-                      flushPendingFolderToWeb();
-                  }
-              }
-
-              private void handleFolderResult(int resultCode, Intent data) {
-                  if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-                  Uri treeUri = data.getData();
-                  try {
-                      int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                      if (flags == 0) flags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
-                      getContentResolver().takePersistableUriPermission(treeUri, flags);
-                  } catch (Exception ignored) {}
-                  ioPool.execute(() -> scanTree(treeUri));
-              }
-
-              private String resolveFolderName(Uri treeUri, Uri docUri) {
-                  try (Cursor c = getContentResolver().query(
-                          docUri,
-                          new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
-                          null, null, null
-                  )) {
-                      if (c != null && c.moveToFirst()) {
-                          String n = c.getString(0);
-                          if (n != null && !n.trim().isEmpty()) return n.trim();
-                      }
-                  } catch (Exception ignored) {}
-                  try {
-                      String path = treeUri.getPath();
-                      if (path != null) {
-                          int colon = path.lastIndexOf(':');
-                          String tail = colon >= 0 ? path.substring(colon + 1) : path;
-                          if (tail.contains("/")) tail = tail.substring(tail.lastIndexOf('/') + 1);
-                          tail = URLDecoder.decode(tail, StandardCharsets.UTF_8.name()).trim();
-                          if (!tail.isEmpty()) return tail;
-                      }
-                  } catch (Exception ignored) {}
-                  return "导入文件夹";
-              }
-
-              private void scanTree(Uri treeUri) {
-                  String docId = DocumentsContract.getTreeDocumentId(treeUri);
-                  if (docId == null || docId.isEmpty()) return;
-                  pruneOldCacheBatches();
-                  Uri rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
-                  String folderName = resolveFolderName(treeUri, rootUri);
-                  String batchId = UUID.randomUUID().toString();
-                  File cacheRoot = new File(cacheBaseDir, batchId);
-                  if (!cacheRoot.exists()) cacheRoot.mkdirs();
-                  JSONArray arr = new JSONArray();
-                  collectFiles(treeUri, docId, batchId, "", cacheRoot, arr);
-                  pendingFolderName = folderName;
-                  pendingFolderJson = arr.toString();
-                  flushPendingFolderToWeb();
-              }
-
-              private void collectFiles(Uri treeUri, String parentDocId, String batchId, String prefix, File cacheRoot, JSONArray out) {
-                  Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
-                  String[] projection = new String[]{
-                          DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                          DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                          DocumentsContract.Document.COLUMN_MIME_TYPE,
-                          DocumentsContract.Document.COLUMN_SIZE
-                  };
-                  try (Cursor c = getContentResolver().query(childrenUri, projection, null, null, null)) {
-                      if (c == null) return;
-                      int idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
-                      int nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
-                      int mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
-                      int sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
-                      while (c.moveToNext()) {
-                          String docId = idCol >= 0 ? c.getString(idCol) : null;
-                          String name = nameCol >= 0 ? c.getString(nameCol) : null;
-                          String mime = mimeCol >= 0 ? c.getString(mimeCol) : "";
-                          long size = sizeCol >= 0 && !c.isNull(sizeCol) ? c.getLong(sizeCol) : 0L;
-                          if (docId == null || name == null) continue;
-                          String rel = prefix.isEmpty() ? name : prefix + "/" + name;
-                          if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                              collectFiles(treeUri, docId, batchId, rel, cacheRoot, out);
-                          } else if (size > 0L && isSupported(name)) {
-                              try {
-                                  Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
-                                  String id = UUID.randomUUID().toString();
-                                  String safeFileName = id + "_" + name.replaceAll("[/\\\\]", "_");
-                                  File outFile = new File(cacheRoot, safeFileName);
-                                  try (InputStream in = getContentResolver().openInputStream(fileUri);
-                                       OutputStream os = new FileOutputStream(outFile)) {
-                                      if (in == null) continue;
-                                      byte[] buf = new byte[65536];
-                                      int n;
-                                      while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
-                                  }
-                                  if (!outFile.exists() || outFile.length() <= 0L) continue;
-                                  mediaCache.put(id, outFile);
-                                  String httpUrl = "https://" + MEDIA_DOMAIN + "/media/" + batchId + "/" + Uri.encode(safeFileName);
-                                  JSONObject obj = new JSONObject();
-                                  obj.put("id", id);
-                                  obj.put("name", name);
-                                  obj.put("relPath", rel);
-                                  obj.put("mime", guessMime(name));
-                                  obj.put("url", httpUrl);
-                                  out.put(obj);
-                              } catch (Exception ignored) {}
-                          }
-                      }
-                  } catch (Exception ignored) {}
-              }
-
-              private String buildHttpUrlForFile(File f) {
-                  if (f == null || !f.exists() || cacheBaseDir == null) return "";
-                  String basePath = cacheBaseDir.getAbsolutePath();
-                  String filePath = f.getAbsolutePath();
-                  if (!filePath.startsWith(basePath)) return "";
-                  String rel = filePath.substring(basePath.length()).replace('\\', '/');
-                  if (rel.startsWith("/")) rel = rel.substring(1);
-                  String[] parts = rel.split("/");
-                  StringBuilder enc = new StringBuilder();
-                  for (int i = 0; i < parts.length; i++) {
-                      if (i > 0) enc.append('/');
-                      enc.append(Uri.encode(parts[i]));
-                  }
-                  return "https://" + MEDIA_DOMAIN + "/media/" + enc;
-              }
-
-              private WebResourceResponse serveCachedMediaWithRange(WebResourceRequest request) {
-                  if (request == null || request.getUrl() == null || cacheBaseDir == null) return null;
-                  Uri uri = request.getUrl();
-                  if (!MEDIA_DOMAIN.equalsIgnoreCase(uri.getHost())) return null;
-                  String path = uri.getEncodedPath();
-                  if (path == null || !path.startsWith("/media/")) return null;
-
-                  String rel = path.substring("/media/".length());
-                  String[] segs = rel.split("/");
-                  File target = cacheBaseDir;
-                  try {
-                      for (String seg : segs) {
-                          if (seg.isEmpty()) continue;
-                          String decoded = URLDecoder.decode(seg, StandardCharsets.UTF_8.name());
-                          if ("..".equals(decoded)) return null;
-                          target = new File(target, decoded);
-                      }
-                  } catch (Exception e) {
-                      return null;
-                  }
-
-                  String baseCanonical;
-                  String targetCanonical;
-                  try {
-                      baseCanonical = cacheBaseDir.getCanonicalPath();
-                      targetCanonical = target.getCanonicalPath();
-                  } catch (IOException e) {
-                      return null;
-                  }
-                  if (!targetCanonical.startsWith(baseCanonical + File.separator) || !target.isFile()) {
-                      return null;
-                  }
-
-                  long totalLen = target.length();
-                  if (totalLen <= 0L) return null;
-                  String mime = guessMime(target.getName());
-                  Map<String, String> reqHeaders = request.getRequestHeaders();
-                  String rangeHeader = null;
-                  if (reqHeaders != null) {
-                      for (Map.Entry<String, String> e : reqHeaders.entrySet()) {
-                          if (e.getKey() != null && "range".equalsIgnoreCase(e.getKey())) {
-                              rangeHeader = e.getValue();
-                              break;
-                          }
-                      }
-                  }
-
-                  Map<String, String> respHeaders = new HashMap<>();
-                  respHeaders.put("Accept-Ranges", "bytes");
-                  respHeaders.put("Access-Control-Allow-Origin", "*");
-                  respHeaders.put("Cache-Control", "no-store");
-
-                  long start = 0L;
-                  long end = totalLen - 1L;
-                  int statusCode = 200;
-                  String reason = "OK";
-
-                  if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-                      String spec = rangeHeader.substring("bytes=".length()).trim();
-                      int dash = spec.indexOf('-');
-                      try {
-                          if (dash >= 0) {
-                              String sPart = spec.substring(0, dash).trim();
-                              String ePart = spec.substring(dash + 1).trim();
-                              if (sPart.isEmpty() && !ePart.isEmpty()) {
-                                  long suffix = Long.parseLong(ePart);
-                                  start = Math.max(0L, totalLen - suffix);
-                                  end = totalLen - 1L;
-                              } else {
-                                  start = sPart.isEmpty() ? 0L : Long.parseLong(sPart);
-                                  end = ePart.isEmpty()
-                                          ? (totalLen - 1L)
-                                          : Math.min(totalLen - 1L, Long.parseLong(ePart));
-                              }
-                          }
-                      } catch (NumberFormatException ignored) {
-                          start = 0L;
-                          end = totalLen - 1L;
-                      }
-
-                      if (start >= totalLen || start > end) {
-                          respHeaders.put("Content-Range", "bytes */" + totalLen);
-                          return new WebResourceResponse(
-                                  mime, null, 416, "Range Not Satisfiable",
-                                  respHeaders, new ByteArrayInputStream(new byte[0])
-                          );
-                      }
-                      statusCode = 206;
-                      reason = "Partial Content";
-                      respHeaders.put("Content-Range", "bytes " + start + "-" + end + "/" + totalLen);
-                  }
-
-                  long contentLen = end - start + 1L;
-                  respHeaders.put("Content-Length", String.valueOf(contentLen));
-
-                  if ("HEAD".equalsIgnoreCase(request.getMethod())) {
-                      return new WebResourceResponse(
-                              mime, null, statusCode, reason,
-                              respHeaders, new ByteArrayInputStream(new byte[0])
-                      );
-                  }
-
-                  try {
-                      final RandomAccessFile raf = new RandomAccessFile(target, "r");
-                      raf.seek(start);
-                      final long remaining = contentLen;
-                      InputStream rangeStream = new InputStream() {
-                          private long left = remaining;
-                          private boolean closed = false;
-                          private final Object lock = new Object();
-
-                          @Override
-                          public int read() throws IOException {
-                              synchronized (lock) {
-                                  if (closed || left <= 0L) {
-                                      closeQuietly();
-                                      return -1;
-                                  }
-                                  try {
-                                      int b = raf.read();
-                                      if (b != -1) left--;
-                                      if (left <= 0L) closeQuietly();
-                                      return b;
-                                  } catch (IOException e) {
-                                      closeQuietly();
-                                      return -1;
-                                  }
-                              }
-                          }
-
-                          @Override
-                          public int read(byte[] b, int off, int len) throws IOException {
-                              synchronized (lock) {
-                                  if (closed || left <= 0L) {
-                                      closeQuietly();
-                                      return -1;
-                                  }
-                                  if (b == null) throw new NullPointerException();
-                                  if (off < 0 || len < 0 || off + len > b.length) throw new IndexOutOfBoundsException();
-                                  if (len == 0) return 0;
-                                  int toRead = (int) Math.min(len, left);
-                                  try {
-                                      int n = raf.read(b, off, toRead);
-                                      if (n > 0) left -= n;
-                                      if (n <= 0 || left <= 0L) closeQuietly();
-                                      return n;
-                                  } catch (IOException e) {
-                                      closeQuietly();
-                                      return -1;
-                                  }
-                              }
-                          }
-
-                          private void closeQuietly() {
-                              if (closed) return;
-                              closed = true;
-                              left = 0L;
-                              try { raf.close(); } catch (IOException ignored) {}
-                          }
-
-                          @Override
-                          public void close() {
-                              synchronized (lock) {
-                                  closeQuietly();
-                              }
-                          }
-                      };
-                      return new WebResourceResponse(mime, null, statusCode, reason, respHeaders, rangeStream);
-                  } catch (IOException e) {
-                      return null;
-                  }
-              }
-
-              private boolean isSupported(String name) {
-                  String l = name.toLowerCase(Locale.ROOT);
-                  return l.matches(".*\\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v|srt|lrc|vtt|txt)$");
-              }
-
-              private String guessMime(String name) {
-                  String l = name.toLowerCase(Locale.ROOT);
-                  if (l.endsWith(".mp3")) return "audio/mpeg";
-                  if (l.endsWith(".m4a")) return "audio/mp4";
-                  if (l.endsWith(".wav")) return "audio/wav";
-                  if (l.endsWith(".ogg") || l.endsWith(".opus")) return "audio/ogg";
-                  if (l.endsWith(".flac")) return "audio/flac";
-                  if (l.endsWith(".mp4") || l.endsWith(".m4v")) return "video/mp4";
-                  if (l.endsWith(".webm")) return "video/webm";
-                  return "application/octet-stream";
-              }
-
-              private void flushPendingFolderToWeb() {
-                  String name = pendingFolderName;
-                  String json = pendingFolderJson;
-                  if (name == null || json == null) return;
-                  mainHandler.post(() -> {
-                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                      if (webView == null) return;
-                      String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
-                              + JSONObject.quote(name) + "," + JSONObject.quote(json) + ");";
-                      webView.evaluateJavascript(js, null);
-                  });
-              }
-
-              private void registerNativeBridgeNow() {
-                  Runnable attach = () -> {
-                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                      if (webView == null) return;
-                      try {
-                          webView.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-                          webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
-                      } catch (Exception ignored) {}
-                      if (!webViewClientInstalled && getBridge() != null) {
-                          webView.setWebViewClient(new BridgeWebViewClient(getBridge()) {
-                              @Override
-                              public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                                  WebResourceResponse resp = serveCachedMediaWithRange(request);
-                                  if (resp != null) return resp;
-                                  return super.shouldInterceptRequest(view, request);
-                              }
-                          });
-                          webViewClientInstalled = true;
-                      }
-                      if (!bridgeRegistered) {
-                          webView.addJavascriptInterface(new NativeBridge(this), "AndroidBridge");
-                          bridgeRegistered = true;
-                      }
-                      flushPendingKeys(webView);
-                  };
-                  if (Looper.myLooper() == Looper.getMainLooper()) {
-                      attach.run();
-                  } else {
-                      mainHandler.post(attach);
-                  }
-              }
-
-              private void ensureServiceBoundOnce() {
-                  try {
-                      Intent intent = new Intent(this, PlaybackForegroundService.class);
-                      if (!bound) {
-                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                              try {
-                                  startForegroundService(intent);
-                              } catch (Exception ignored) {
-                                  startService(intent);
-                              }
-                          } else {
-                              startService(intent);
-                          }
-                      }
-                      if (!bound && !binding) {
-                          binding = true;
-                          boolean ok = bindService(intent, serviceConn, Context.BIND_AUTO_CREATE);
-                          if (!ok) binding = false;
-                      }
-                  } catch (Exception ignored) {
-                      binding = false;
-                  }
-              }
-
-              public static void dispatchKeyFromService(String code) {
-                  if (code == null || code.isEmpty()) return;
-                  MainActivity act = activeInstance.get();
-                  if (act != null) act.sendKeyToWeb(code);
-                  else {
-                      synchronized (pendingKeys) {
-                          pendingKeys.clear();
-                          pendingKeys.add(code);
-                      }
-                  }
-              }
-
-              private void sendKeyToWeb(String code) {
-                  long now = SystemClock.uptimeMillis();
-                  Long prev = lastKeyTs.get(code);
-                  if (prev != null && (now - prev) < SAME_KEY_DEDUP_MS) return;
-                  lastKeyTs.put(code, now);
-
-                  queuedKeyForWeb = code;
-                  if (keyFlushScheduled) return;
-                  keyFlushScheduled = true;
-                  mainHandler.post(() -> {
-                      keyFlushScheduled = false;
-                      String keyToSend = queuedKeyForWeb;
-                      queuedKeyForWeb = null;
-                      if (keyToSend == null || keyToSend.isEmpty()) return;
-                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                      if (webView == null) {
-                          synchronized (pendingKeys) {
-                              pendingKeys.clear();
-                              pendingKeys.add(keyToSend);
-                          }
-                          return;
-                      }
-                      String js = "window.dispatchEvent(new CustomEvent('xintingli-media-key',{detail:"
-                              + JSONObject.quote(keyToSend) + "}));";
-                      webView.evaluateJavascript(js, null);
-                  });
-              }
-
-              private void flushPendingKeys(WebView webView) {
-                  List<String> copy;
-                  synchronized (pendingKeys) {
-                      if (pendingKeys.isEmpty()) return;
-                      copy = new ArrayList<>(pendingKeys);
-                      pendingKeys.clear();
-                  }
-                  for (String code : copy) {
-                      String js = "window.dispatchEvent(new CustomEvent('xintingli-media-key',{detail:"
-                              + JSONObject.quote(code) + "}));";
-                      webView.evaluateJavascript(js, null);
-                  }
-              }
-
-              @Override
-              public boolean dispatchKeyEvent(KeyEvent event) {
-                  if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
-                      String mapped = mapMediaKeyCode(event.getKeyCode());
-                      if (mapped != null) {
-                          sendKeyToWeb(mapped);
-                          return true;
-                      }
-                  }
-                  return super.dispatchKeyEvent(event);
-              }
-
-              public static String mapMediaKeyCode(int keyCode) {
-                  switch (keyCode) {
-                      case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: return "MediaPlayPause";
-                      case KeyEvent.KEYCODE_MEDIA_PLAY: return "MediaPlay";
-                      case KeyEvent.KEYCODE_MEDIA_PAUSE: return "MediaPause";
-                      case KeyEvent.KEYCODE_MEDIA_PREVIOUS: return "MediaTrackPrevious";
-                      case KeyEvent.KEYCODE_MEDIA_NEXT: return "MediaTrackNext";
-                      case KeyEvent.KEYCODE_VOLUME_UP: return "VolumeUp";
-                      case KeyEvent.KEYCODE_VOLUME_DOWN: return "VolumeDown";
-                      default: return null;
-                  }
-              }
-
-              @Override
-              public void onDestroy() {
-                  if (bound) {
-                      try { unbindService(serviceConn); } catch (Exception ignored) {}
-                      bound = false;
-                  }
-                  binding = false;
-                  ioPool.shutdownNow();
-                  super.onDestroy();
-              }
-
-              public static class NativeBridge {
-                  private final MainActivity activity;
-                  NativeBridge(MainActivity activity) { this.activity = activity; }
-
-                  @JavascriptInterface
-                  public void pickFolder() {
-                      activity.openFolderPickerNative();
-                  }
-
-                  @JavascriptInterface
-                  public void pickFiles() {
-                      activity.openMultiFilePickerNative();
-                  }
-
-                  @JavascriptInterface
-                  public String getLastStatus() {
-                      return activity.lastStatusMsg;
-                  }
-
-                  @JavascriptInterface
-                  public void clearPendingFolder() {
-                      activity.pendingFolderName = null;
-                      activity.pendingFolderJson = null;
-                  }
-
-                  @JavascriptInterface
-                  public String getMediaUrl(String id) {
-                      File f = activity.mediaCache.get(id);
-                      return (f != null && f.exists()) ? activity.buildHttpUrlForFile(f) : "";
-                  }
-
-                  @JavascriptInterface
-                  public String readTextMedia(String id) {
-                      File f = activity.mediaCache.get(id);
-                      if (f == null || !f.exists()) return "";
-                      try (FileInputStream fis = new FileInputStream(f)) {
-                          byte[] data = new byte[(int) Math.min(f.length(), 2 * 1024 * 1024)];
-                          int n = fis.read(data);
-                          return n > 0 ? new String(data, 0, n, StandardCharsets.UTF_8) : "";
-                      } catch (Exception e) {
-                          return "";
-                      }
-                  }
-
-                  @JavascriptInterface
-                  public void setPlaybackState(boolean playing, String title, String artist) {
-                      String safeTitle = title != null ? title : "";
-                      String safeArtist = artist != null ? artist : "";
-                      boolean changed = (playing != activity.lastBridgePlaying)
-                              || !safeTitle.equals(activity.lastBridgeTitle)
-                              || !safeArtist.equals(activity.lastBridgeArtist);
-                      if (!changed) return;
-
-                      activity.lastBridgePlaying = playing;
-                      activity.lastBridgeTitle = safeTitle;
-                      activity.lastBridgeArtist = safeArtist;
-
-                      activity.mainHandler.post(() -> {
-                          if (activity.bound && activity.mediaService != null) {
-                              activity.mediaService.updateState(playing, safeTitle, safeArtist);
-                          }
-                      });
-                  }
-              }
-          }
-          EOF
-
-      - name: Patch Web Assets (Keepalive Hook & Safe Seek)
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("www/index.html")
-          if not p.exists():
-              raise SystemExit(0)
-          s = p.read_text(encoding="utf-8")
-
-          old_hook = "if (code) dispatchMediaKey(String(code));"
-          new_hook = "if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }"
-          if old_hook in s and new_hook not in s:
-              s = s.replace(old_hook, new_hook, 1)
-
-          start_marker = "// === XINTINGLI_STALLED_GUARD_START ==="
-          end_marker = "// === XINTINGLI_STALLED_GUARD_END ==="
-          guard_block = """// === XINTINGLI_STALLED_GUARD_START ===
-          const STALLED_LOG_DEDUP_MS = 300;
-          const TAIL_GUARD_SEC = 1.5;
-          const MAX_TAIL_HEAL_COUNT = 2;
-          const CODE2_SAME_POINT_EPS = 1.2;
-          const CODE2_WINDOW_MS = 15000;
-          const MAX_CODE2_SAME_POINT = 2;
-
-          let lastStalledLogKey = '';
-          let lastStalledLogAt = 0;
-          let healTrackSession = -1;
-          let tailHealCount = 0;
-          let code2History = [];
-          const badTrackBlacklist = new Set();
-
-          window.resetTrackGuard = function resetTrackGuard(trackIndex) {
-            healTrackSession = trackIndex;
-            tailHealCount = 0;
-            code2History = [];
-            lastStalledLogKey = '';
-            lastStalledLogAt = 0;
+          return;
+        }
+      }
+      if (retry < 3) {
+        setImportStatus(`等待原生桥就绪 (${retry + 1}/3)...`);
+        setTimeout(() => openFolderPicker(retry + 1), 300);
+        return;
+      }
+      setImportStatus('未检测到原生桥，已改用网页选文件夹', 'err');
+      dirInput.click();
+    }
+
+    window.onNativeFolderPicked = async (folderName, filesMetaJson) => {
+      const cleanFolder = (folderName || '导入文件夹').trim() || '导入文件夹';
+      try {
+        const items = JSON.parse(filesMetaJson || '[]');
+        setImportStatus(`收到目录「${cleanFolder}」，共 ${items.length} 项，正在建立列表...`);
+        if (!items.length) {
+          setImportStatus(`目录「${cleanFolder}」内未找到音视频或字幕`, 'err');
+          showToast('目录内未找到音视频或字幕', 6000);
+          return;
+        }
+
+        const mediaItems = [];
+        const subItems = [];
+        for (const it of items) {
+          const name = it.name || '';
+          const rel = it.relPath || name;
+          const parts = rel.split('/');
+          const dir = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+          const stem = stripExt(name);
+          const entry = {
+            id: it.id || '',
+            name,
+            relPath: rel,
+            dir,
+            stem,
+            stemLower: stem.toLowerCase(),
+            normStem: normStem(name),
+            url: it.url || '',
+            mime: it.mime || ''
           };
+          if (MEDIA_EXT.test(name) || (it.mime || '').startsWith('audio/') || (it.mime || '').startsWith('video/')) {
+            mediaItems.push(entry);
+          } else if (SUB_EXT.test(name)) {
+            subItems.push(entry);
+          }
+        }
 
-          window.shouldLogStalledEvent = function shouldLogStalledEvent(trackIndex, kind) {
-            const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-            const key = `${trackIndex}:${kind}`;
-            if (key === lastStalledLogKey && (now - lastStalledLogAt) < STALLED_LOG_DEDUP_MS) {
-              return false;
+        mediaItems.sort((a, b) => natCompare(a.relPath, b.relPath));
+        const tracks = mediaItems.map((m) => {
+          const sub = matchSubtitle(m, subItems);
+          let subtitleText = '';
+          if (sub && sub.id && window.AndroidBridge?.readTextMedia) {
+            try { subtitleText = window.AndroidBridge.readTextMedia(sub.id) || ''; } catch {}
+          }
+          return {
+            ...m,
+            file: null,
+            mediaBlob: null,
+            subtitleFile: null,
+            subtitleBlob: null,
+            subtitleName: sub ? sub.name : '',
+            subtitleText,
+            lastPos: 0
+          };
+        });
+
+        const listName = uniquePlaylistName(cleanFolder);
+        playlists[listName] = { name: listName, tracks, lastTrackIdx: 0, speed: currentSpeed || 1 };
+        currentListName = listName;
+        refreshListSelect();
+        renderPlaylist();
+        if (tracks.length) playTrack(0, 0);
+        await persistAll();
+        try { window.AndroidBridge?.clearPendingFolder?.(); } catch {}
+        setImportStatus(`已生成播放列表「${listName}」（${tracks.length} 个媒体）`, 'ok');
+        showToast(`已生成播放列表「${listName}」`, 4500);
+      } catch (e) {
+        const errMsg = String(e?.message || e || '未知错误');
+        setImportStatus(`导入「${cleanFolder}」失败: ${errMsg}`, 'err');
+        showToast('导入失败: ' + errMsg, 6000);
+      }
+    };
+
+    function uniquePlaylistName(baseName) {
+      const clean = (baseName || '未命名列表').trim() || '未命名列表';
+      if (!playlists[clean]) return clean;
+      let n = 2;
+      while (playlists[`${clean} (${n})`]) n++;
+      return `${clean} (${n})`;
+    }
+
+    function syncTrackModeUI() {
+      const isSingle = trackLoopMode === 'single';
+      trackModeBtn.textContent = isSingle ? '🔂 单篇循环' : '🔁 顺序播放';
+      trackModeBtn.classList.toggle('btn-active', isSingle);
+    }
+
+    function toggleTrackLoopMode() {
+      trackLoopMode = trackLoopMode === 'sequential' ? 'single' : 'sequential';
+      syncTrackModeUI();
+      persistAll();
+      updateMediaSession();
+    }
+
+    function syncMergeAndVadUI() {
+      mergeBtn.classList.toggle('btn-active', mergeSentencesMode);
+      vadBtn.classList.toggle('btn-active', autoVadEnabled);
+      if (!autoVadEnabled) vadStatus.textContent = '已关闭';
+      else if (!vadSnappedForTrack) vadStatus.textContent = '默认开启';
+    }
+
+    function mergeToWholeSentences(rows) {
+      if (!mergeSentencesMode || !Array.isArray(rows) || rows.length <= 1) return rows;
+      const merged = [];
+      let buf = null, count = 0;
+      const endPunct = /[.?!…。！？…]["'”’)\]]*$/;
+      const abbrRe = /\b(Mr|Mrs|Ms|Dr|Prof|St)\.$/i;
+      const flush = () => { if (buf) { merged.push(buf); buf = null; count = 0; } };
+      for (const r of rows) {
+        const t = String(r.text || '').trim();
+        if (!buf) { buf = { start: r.start, end: r.end, text: t }; count = 1; }
+        else if (count >= 5 || (r.end - buf.start) > 14) {
+          flush(); buf = { start: r.start, end: r.end, text: t }; count = 1;
+        } else {
+          buf.end = Math.max(buf.end, r.end);
+          buf.text = `${buf.text} ${t}`.replace(/\s+/g, ' ').trim();
+          count++;
+        }
+        if (endPunct.test(t) && !abbrRe.test(t)) flush();
+      }
+      flush();
+      return merged;
+    }
+
+    function rebuildSentencesFromRaw() {
+      const base = mergeToWholeSentences(rawSentences);
+      const off = timingCfg.subOffset || 0;
+      sentences = base.map((s, i) => {
+        if (!isFinite(s.end) || s.end > 9000) return { ...s };
+        const start = Math.max(0, s.start + off);
+        const end = Math.max(start + 0.2, s.end + off);
+        return { ...s, start, end, _idx: i };
+      });
+      if (idx >= sentences.length) idx = 0;
+      renderList();
+      if (sentences[idx]) subOverlay.textContent = sentences[idx].text;
+    }
+
+    function updateTimingConfig() {
+      timingCfg.subOffset = parseFloat(document.getElementById('subOffsetInput').value) || 0;
+      timingCfg.startPad = Math.max(0, parseFloat(document.getElementById('startPadInput').value) || 0);
+      timingCfg.endPad = Math.max(0, parseFloat(document.getElementById('endPadInput').value) || 0);
+      rebuildSentencesFromRaw();
+      persistAll();
+    }
+
+    function syncTimingInputs() {
+      document.getElementById('subOffsetInput').value = String(timingCfg.subOffset ?? 0);
+      document.getElementById('startPadInput').value = String(timingCfg.startPad ?? 0.06);
+      document.getElementById('endPadInput').value = String(timingCfg.endPad ?? 0.05);
+    }
+
+    async function snapSentencesToSilence(silent = false) {
+      const track = playlists[currentListName]?.tracks[trackIdx];
+      if (!track?.file || VIDEO_EXT.test(track.name || '') || !hasSubtitles || !rawSentences.length || !isFinite(rawSentences[0].end) || rawSentences[0].end > 9000) {
+        if (!silent) vadStatus.textContent = VIDEO_EXT.test(track?.name || '') ? '视频跳过吸附' : '无可用音频/字幕';
+        return;
+      }
+      vadStatus.textContent = '吸附中...';
+      try {
+        const arrBuf = await track.file.arrayBuffer();
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        const ac = new Ctx();
+        const audioBuf = await ac.decodeAudioData(arrBuf);
+        const ch = audioBuf.getChannelData(0);
+        const sr = audioBuf.sampleRate;
+        const frame = Math.max(1, Math.floor(sr * 0.02));
+        const rmsAt = (sec) => {
+          const center = Math.floor(sec * sr);
+          const s = Math.max(0, center - frame);
+          const e = Math.min(ch.length, center + frame);
+          if (e <= s) return 1;
+          let sum = 0;
+          for (let i = s; i < e; i++) sum += ch[i] * ch[i];
+          return Math.sqrt(sum / (e - s));
+        };
+        const findValley = (sec, win = 0.35) => {
+          let bestT = sec, bestRms = Infinity;
+          for (let d = -win; d <= win; d += 0.02) {
+            const t = Math.max(0, Math.min(audioBuf.duration, sec + d));
+            const r = rmsAt(t);
+            if (r < bestRms) { bestRms = r; bestT = t; }
+          }
+          return bestT;
+        };
+        rawSentences = rawSentences.map((s) => {
+          const nStart = findValley(s.start, 0.3);
+          const nEnd = Math.max(nStart + 0.25, findValley(s.end, 0.35));
+          return { ...s, start: nStart, end: nEnd };
+        });
+        ac.close().catch(() => {});
+        vadSnappedForTrack = true;
+        vadStatus.textContent = '已静音吸附';
+        rebuildSentencesFromRaw();
+        persistAll();
+      } catch {
+        vadStatus.textContent = '解码失败';
+        appendDebugLog('warn', '静音吸附 decodeAudioData 失败');
+      }
+    }
+
+    function toggleMergeSentences() {
+      const curTime = player.currentTime || 0;
+      mergeSentencesMode = !mergeSentencesMode;
+      rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+      vadSnappedForTrack = false;
+      syncMergeAndVadUI();
+      rebuildSentencesFromRaw();
+      if (autoVadEnabled && hasSubtitles) snapSentencesToSilence(true);
+      const found = sentences.findIndex(s => curTime >= s.start && curTime < s.end);
+      idx = found >= 0 ? found : 0;
+      renderList();
+      if (sentences[idx]) subOverlay.textContent = sentences[idx].text;
+      persistAll();
+    }
+
+    function toggleAutoVad() {
+      autoVadEnabled = !autoVadEnabled;
+      syncMergeAndVadUI();
+      if (autoVadEnabled && hasSubtitles) {
+        snapSentencesToSilence(true);
+      } else {
+        rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+        vadSnappedForTrack = false;
+        rebuildSentencesFromRaw();
+        persistAll();
+      }
+    }
+
+    function toggleAutoFeaturesByRemote() {
+      const nextState = !(mergeSentencesMode && autoVadEnabled);
+      mergeSentencesMode = nextState;
+      autoVadEnabled = nextState;
+      rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+      vadSnappedForTrack = false;
+      syncMergeAndVadUI();
+      rebuildSentencesFromRaw();
+      if (autoVadEnabled && hasSubtitles) snapSentencesToSilence(true);
+      vadStatus.textContent = nextState ? '已开启(4击)' : '已关闭(4击)';
+      persistAll();
+    }
+
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function persistAll() {
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.put({ id: 'meta', currentListName, timingCfg, trackLoopMode, mergeSentencesMode, autoVadEnabled, speed: currentSpeed });
+        for (const [name, pl] of Object.entries(playlists)) {
+          store.put({
+            id: 'pl:' + name, name, lastTrackIdx: pl.lastTrackIdx || 0, speed: pl.speed || currentSpeed || 1,
+            tracks: (pl.tracks || []).map(t => ({
+              id: t.id || '',
+              name: t.name, relPath: t.relPath, dir: t.dir, stem: t.stem,
+              stemLower: t.stemLower, normStem: t.normStem, lastPos: t.lastPos || 0,
+              url: t.url || '',
+              mime: t.mime || '',
+              subtitleName: t.subtitleName || '',
+              subtitleText: t.subtitleText || '',
+              mediaBlob: t.file || t.mediaBlob || null,
+              subtitleBlob: t.subtitleFile || t.subtitleBlob || null
+            }))
+          });
+        }
+      } catch {}
+    }
+
+    async function loadSavedPlaylists() {
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const all = await new Promise((resolve, reject) => {
+          const r = tx.objectStore(STORE_NAME).getAll();
+          r.onsuccess = () => resolve(r.result || []);
+          r.onerror = () => reject(r.error);
+        });
+        let savedCurrent = '';
+        let metaSpeed = 1;
+        for (const item of all) {
+          if (item.id === 'meta') {
+            savedCurrent = item.currentListName || '';
+            if (item.timingCfg) timingCfg = { ...timingCfg, ...item.timingCfg };
+            if (item.trackLoopMode) trackLoopMode = item.trackLoopMode;
+            if (typeof item.mergeSentencesMode === 'boolean') mergeSentencesMode = item.mergeSentencesMode;
+            if (typeof item.autoVadEnabled === 'boolean') autoVadEnabled = item.autoVadEnabled;
+            if (Number(item.speed) > 0) metaSpeed = Number(item.speed);
+          } else if (item.id?.startsWith('pl:')) {
+            playlists[item.name] = {
+              name: item.name, lastTrackIdx: item.lastTrackIdx || 0, speed: Number(item.speed) || 1,
+              tracks: (item.tracks || []).map(t => ({
+                ...t,
+                file: t.mediaBlob || null,
+                subtitleFile: t.subtitleBlob || null,
+                subtitleText: t.subtitleText || '',
+                url: t.url || ''
+              }))
+            };
+          }
+        }
+        syncTimingInputs();
+        syncTrackModeUI();
+        syncMergeAndVadUI();
+        const names = Object.keys(playlists);
+        if (names.length) {
+          currentListName = playlists[savedCurrent] ? savedCurrent : names[0];
+          refreshListSelect();
+          renderPlaylist();
+          const pl = playlists[currentListName];
+          setSpeed(pl.speed || metaSpeed || 1, false);
+          const startIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
+          const first = pl.tracks[startIdx];
+          if (first) resolveTrackUrl(first);
+          if (first?.file || first?.url) playTrack(startIdx, first?.lastPos || 0, false);
+          setImportStatus(`已恢复列表「${currentListName}」`, 'ok');
+        } else {
+          setSpeed(metaSpeed, false);
+        }
+      } catch (e) {
+        appendDebugLog('warn', `恢复列表失败: ${e?.message || e}`);
+      }
+    }
+
+    function refreshListSelect() {
+      const names = Object.keys(playlists);
+      listSelect.innerHTML = names.length
+        ? names.map(n => `<option value="${escapeHtml(n)}" ${n === currentListName ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')
+        : '<option value="">暂无播放列表</option>';
+    }
+
+    async function renameCurrentPlaylist() {
+      if (!currentListName || !playlists[currentListName]) return;
+      const nextName = (prompt('输入新的列表名称：', currentListName) || '').trim();
+      if (!nextName || nextName === currentListName) return;
+      if (playlists[nextName]) { alert('已存在同名列表'); return; }
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete('pl:' + currentListName);
+      } catch {}
+      const pl = playlists[currentListName];
+      delete playlists[currentListName];
+      pl.name = nextName;
+      playlists[nextName] = pl;
+      currentListName = nextName;
+      refreshListSelect();
+      renderPlaylist();
+      await persistAll();
+      updateMediaSession();
+    }
+
+    async function deleteCurrentPlaylist() {
+      if (!currentListName || !playlists[currentListName]) return;
+      const targetName = currentListName;
+      if (!confirm(`确定删除播放列表「${targetName}」吗？`)) return;
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete('pl:' + targetName);
+      } catch {}
+      delete playlists[targetName];
+      clearHealTimers();
+      resetStallBreaker();
+      resetTrackGuard(-1);
+      player.pause();
+      if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = ''; }
+      player.removeAttribute('src');
+      player.load();
+      trackIdx = -1;
+      const remaining = Object.keys(playlists);
+      currentListName = remaining[0] || '';
+      refreshListSelect();
+      renderPlaylist();
+      if (currentListName) {
+        const pl = playlists[currentListName];
+        const startIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), Math.max(0, pl.tracks.length - 1));
+        const first = pl.tracks[startIdx];
+        if (first?.file || first?.url) playTrack(startIdx, first?.lastPos || 0, false);
+      } else {
+        hasSubtitles = false;
+        rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」创建列表' }];
+        unmergedRawSentences = rawSentences.map(x => ({ ...x }));
+        rebuildSentencesFromRaw();
+        matchInfo.textContent = '字幕: 无';
+        setImportStatus('列表已清空');
+      }
+      await persistAll();
+      updateMediaSession();
+    }
+
+    function switchPlaylist(name) {
+      if (!playlists[name]) return;
+      saveProgressNow();
+      currentListName = name;
+      const pl = playlists[name];
+      setSpeed(pl.speed || currentSpeed || 1, false);
+      renderPlaylist();
+      const targetIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
+      if (pl.tracks.length) playTrack(targetIdx, pl.tracks[targetIdx]?.lastPos || 0);
+      persistAll();
+    }
+
+    function moveTrack(fromIdx, delta) {
+      const pl = playlists[currentListName];
+      if (!pl || !Array.isArray(pl.tracks)) return;
+      const toIdx = fromIdx + delta;
+      if (fromIdx < 0 || fromIdx >= pl.tracks.length || toIdx < 0 || toIdx >= pl.tracks.length) return;
+      const arr = pl.tracks;
+      const [moved] = arr.splice(fromIdx, 1);
+      arr.splice(toIdx, 0, moved);
+      if (trackIdx === fromIdx) trackIdx = toIdx;
+      else if (fromIdx < trackIdx && toIdx >= trackIdx) trackIdx--;
+      else if (fromIdx > trackIdx && toIdx <= trackIdx) trackIdx++;
+      pl.lastTrackIdx = Math.max(0, trackIdx);
+      renderPlaylist();
+      persistAll();
+    }
+
+    function matchSubtitle(track, subFiles) {
+      if (!subFiles.length) return null;
+      const sameDir = subFiles.filter(s => s.dir === track.dir);
+      const pool = sameDir.length ? sameDir : subFiles;
+      return pool.find(s => s.stemLower === track.stemLower)
+        || pool.find(s => s.normStem === track.normStem)
+        || pool.find(s => s.stemLower.startsWith(track.stemLower + '.') || track.stemLower.startsWith(s.stemLower))
+        || (subFiles.length === 1 ? subFiles[0] : null);
+    }
+
+    async function ingestFiles(fileList) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      saveProgressNow();
+      const grouped = new Map();
+      for (const f of files) {
+        const rel = f.webkitRelativePath || f.name;
+        const parts = rel.split('/');
+        const baseName = parts.length > 1 ? parts[0] : '导入文件夹';
+        const dir = parts.length > 1 ? parts.slice(1, -1).join('/') : '';
+        if (!grouped.has(baseName)) grouped.set(baseName, []);
+        grouped.get(baseName).push({ file: f, rel, dir });
+      }
+      let lastFolder = '';
+      for (const [baseName, entries] of grouped.entries()) {
+        const folderName = uniquePlaylistName(baseName);
+        const mediaFiles = [], subFiles = [];
+        for (const { file: f, rel, dir } of entries) {
+          const stem = stripExt(f.name);
+          const item = { name: f.name, relPath: rel, dir, stem, stemLower: stem.toLowerCase(), normStem: normStem(f.name), file: f };
+          if (MEDIA_EXT.test(f.name) || f.type.startsWith('audio/') || f.type.startsWith('video/')) mediaFiles.push(item);
+          else if (SUB_EXT.test(f.name)) subFiles.push(item);
+        }
+        mediaFiles.sort((a, b) => natCompare(a.relPath, b.relPath));
+        const tracks = mediaFiles.map(m => {
+          const sub = matchSubtitle(m, subFiles);
+          return { ...m, url: '', mediaBlob: m.file, subtitleFile: sub ? sub.file : null, subtitleBlob: sub ? sub.file : null, subtitleName: sub ? sub.name : '', subtitleText: '', lastPos: 0 };
+        });
+        playlists[folderName] = { name: folderName, tracks, lastTrackIdx: 0, speed: currentSpeed || 1 };
+        lastFolder = folderName;
+      }
+      if (lastFolder) {
+        currentListName = lastFolder;
+        refreshListSelect();
+        renderPlaylist();
+        const pl = playlists[currentListName];
+        setSpeed(pl.speed || currentSpeed || 1, false);
+        if (pl.tracks.length) playTrack(0, 0);
+      }
+      await persistAll();
+    }
+
+    dirInput.onchange = (e) => { ingestFiles(e.target.files); e.target.value = ''; };
+
+    function renderPlaylist() {
+      const pl = playlists[currentListName];
+      if (!pl || !pl.tracks.length) {
+        plSummary.textContent = '0 个媒体';
+        playlistEl.innerHTML = '<div class="pl-path" style="padding:8px">未加载播放列表</div>';
+        return;
+      }
+      const matchedCount = pl.tracks.filter(x => x.subtitleFile || x.subtitleText).length;
+      plSummary.textContent = `${pl.tracks.length} 个媒体 · ${matchedCount} 字幕`;
+      playlistEl.innerHTML = pl.tracks.map((item, i) => `
+        <div class="pl-item ${i === trackIdx ? 'active' : ''}" onclick="playTrack(${i})">
+          <div style="min-width:0;flex:1">
+            <div class="pl-name">#${i + 1} ${escapeHtml(item.name)}</div>
+            <div class="pl-path">${escapeHtml(item.dir || '根目录')}${item.lastPos ? ' · 已听 ' + fmt(item.lastPos) : ''}</div>
+          </div>
+          <div class="pl-actions" onclick="event.stopPropagation()">
+            <button class="btn move-btn" ${i === 0 ? 'disabled' : ''} onclick="moveTrack(${i}, -1)">↑</button>
+            <button class="btn move-btn" ${i === pl.tracks.length - 1 ? 'disabled' : ''} onclick="moveTrack(${i}, 1)">↓</button>
+            <span class="badge ${(item.subtitleFile || item.subtitleText) ? 'ok' : ''}">${(item.subtitleFile || item.subtitleText) ? '字幕' : '无字幕'}</span>
+          </div>
+        </div>`).join('');
+    }
+
+    function parseSubtitleText(raw) {
+      const text = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+      if (!text) return [];
+      if (/^\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/m.test(text)) {
+        const rows = [];
+        for (const line of text.split('\n')) {
+          const m = line.match(/^\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]\s*(.*)$/);
+          if (!m) continue;
+          const start = Number(m[1]) * 60 + Number(m[2]) + Number((m[3] || '0').padEnd(3, '0')) / 1000;
+          rows.push({ start, end: start + 4, text: m[4].trim() || '...' });
+        }
+        for (let i = 0; i < rows.length - 1; i++) rows[i].end = Math.max(rows[i].start + 0.4, rows[i + 1].start - 0.08);
+        return rows;
+      }
+      const cleaned = text.replace(/^WEBVTT[^\n]*\n+/i, '');
+      const blocks = cleaned.split(/\n\s*\n+/);
+      const res = [];
+      const t2s = (t) => {
+        const clean = String(t || '').trim().split(/\s+/)[0].replace('.', ',');
+        const [hms, ms] = clean.split(',');
+        const segs = hms.split(':').map(Number);
+        let h = 0, m = 0, s = 0;
+        if (segs.length === 3) [h, m, s] = segs;
+        else if (segs.length === 2) [m, s] = segs;
+        return h * 3600 + m * 60 + s + Number((ms || '0').padEnd(3, '0')) / 1000;
+      };
+      for (const b of blocks) {
+        const ls = b.split('\n').map(x => x.trim()).filter(Boolean);
+        const tlIdx = ls.findIndex(l => l.includes('-->'));
+        if (tlIdx === -1) continue;
+        const parts = ls[tlIdx].split('-->');
+        if (parts.length < 2) continue;
+        const start = t2s(parts[0]), end = t2s(parts[1]);
+        const body = ls.slice(tlIdx + 1).join(' ').replace(/<[^>]+>/g, '').trim();
+        if (body && isFinite(start) && isFinite(end) && end > start) res.push({ start, end, text: body });
+      }
+      return res;
+    }
+
+    function applyParsedSubtitle(parsed, subLabel, startPos = 0) {
+      if (parsed && parsed.length) {
+        hasSubtitles = true;
+        unmergedRawSentences = parsed.map(x => ({ ...x }));
+        rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+        rebuildSentencesFromRaw();
+        const found = sentences.findIndex(s => startPos >= s.start && startPos < s.end);
+        idx = found >= 0 ? found : 0;
+        subOverlay.textContent = sentences[idx].text;
+        matchInfo.textContent = `字幕: ${subLabel || '已匹配'}`;
+        renderList();
+        if (autoVadEnabled) snapSentencesToSilence(true);
+      } else {
+        hasSubtitles = false;
+        unmergedRawSentences = [{ start: 0, end: 9999, text: subLabel || '无匹配字幕' }];
+        rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+        rebuildSentencesFromRaw();
+        idx = 0; subOverlay.textContent = subLabel || '无匹配字幕'; matchInfo.textContent = '字幕: 无';
+      }
+    }
+
+    function loadSubtitleForTrack(item, startPos = 0) {
+      vadSnappedForTrack = false;
+      syncMergeAndVadUI();
+      if (item.subtitleFile) {
+        const rd = new FileReader();
+        rd.onload = () => applyParsedSubtitle(parseSubtitleText(rd.result), item.subtitleName || item.subtitleFile.name, startPos);
+        rd.readAsText(item.subtitleFile, 'utf-8');
+        return;
+      }
+      if (item.subtitleText) {
+        applyParsedSubtitle(parseSubtitleText(item.subtitleText), item.subtitleName || '已匹配', startPos);
+        return;
+      }
+      applyParsedSubtitle(null, item.name, startPos);
+    }
+
+    function getEffectiveSpeed() {
+      const pl = playlists[currentListName];
+      if (pl && Number(pl.speed) > 0) return Number(pl.speed);
+      return Number(currentSpeed) || 1;
+    }
+
+    function applySpeedToPlayer(val) {
+      const rate = Number(val) || 1;
+      currentSpeed = rate;
+      player.defaultPlaybackRate = rate;
+      player.playbackRate = rate;
+      speedSelect.value = String(rate);
+      speedLabel.textContent = `倍速 ${rate}x`;
+    }
+
+    function clearHealTimers() {
+      clearTimeout(seekHealTimer);
+      clearTimeout(stallHealTimer);
+      seekHealTimer = null;
+      stallHealTimer = null;
+    }
+
+    function resetStallBreaker() {
+      lastStallHealPos = -1;
+      stallHealCount = 0;
+    }
+
+    function sanitizeResumePos(pos, duration) {
+      const p = Number(pos) || 0;
+      if (!isFinite(duration) || duration <= 0) return Math.max(0, p);
+      if (p >= duration - 1.2) return Math.max(0, duration - 3.5);
+      return Math.max(0, p);
+    }
+
+    function nudgeAndResume(reason) {
+      if (player.paused || player.ended || trackIdx < 0) return;
+      const sessionAtCall = playSeq;
+      const trackAtCall = trackIdx;
+      if (!canRunNudgeAndResume(player, trackAtCall, reason)) return;
+
+      const cur = Number(player.currentTime || 0);
+      const sameSpot = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 3.0;
+      if (sameSpot && stallHealCount >= MAX_STALL_HEAL) {
+        clearHealTimers();
+        try { player.pause(); } catch {}
+        playBtn.textContent = '▶';
+        const msg = `位置 ${fmt(cur)} 多次缓冲卡死，已停止自愈`;
+        setImportStatus(msg, 'err');
+        showToast('该位置多次缓冲卡死，已停止自动续播', 5000);
+        return;
+      }
+      stallHealCount = sameSpot ? stallHealCount + 1 : 1;
+      lastStallHealPos = cur;
+      const hasDuration = isFinite(player.duration) && player.duration > 0;
+      const target = hasDuration
+        ? Math.min(cur + SEEK_STEP_SEC, Math.max(0, player.duration - 0.1))
+        : cur + SEEK_STEP_SEC;
+      appendDebugLog('warn', `stalled 轻量续播 #${stallHealCount} (${reason}) ${cur.toFixed(2)} -> ${target.toFixed(2)}`);
+      seekLockUntil = Date.now() + 260;
+      try { player.currentTime = target; } catch (e) {
+        appendDebugLog('warn', `seek 失败: ${e?.message || e}`);
+      }
+      ensureKeepAlive();
+      const p = player.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch((e) => {
+          if (sessionAtCall !== playSeq || isAbortError(e)) return;
+          appendDebugLog('warn', `play() 续播被拒: ${e?.message || e}`);
+        });
+      }
+    }
+
+    function scheduleLightStallHeal(reason, delayMs = STALL_DEBOUNCE_MS) {
+      if (player.paused || player.ended || trackIdx < 0) return;
+      if (badTrackBlacklist.has(trackIdx)) return;
+      if (isNearTrackTail(player) && tailHealCount >= MAX_TAIL_HEAL_COUNT) return;
+      if (stallHealTimer) return;
+      const beforePos = Number(player.currentTime || 0);
+      const sessionAtSchedule = playSeq;
+      stallHealTimer = setTimeout(() => {
+        stallHealTimer = null;
+        if (sessionAtSchedule !== playSeq || player.paused || player.ended || trackIdx < 0) return;
+        const cur = Number(player.currentTime || 0);
+        if (Math.abs(cur - beforePos) < 0.15 || player.readyState < 2) {
+          nudgeAndResume(reason);
+        }
+      }, delayMs);
+    }
+
+    function playTrack(i, resumePos = 0, autoPlay = true, isHealing = false) {
+      const pl = playlists[currentListName];
+      if (!pl || i < 0 || i >= pl.tracks.length) return;
+      const nowPlayTs = Date.now();
+      if (!isHealing && trackIdx === i && (nowPlayTs - lastPlayTrackTs) < 250) return;
+      lastPlayTrackTs = nowPlayTs;
+
+      clearHealTimers();
+      if (!isHealing || trackIdx !== i) {
+        resetStallBreaker();
+        resetTrackGuard(i);
+      }
+      saveProgressNow();
+      trackIdx = i;
+      pl.lastTrackIdx = i;
+      const item = pl.tracks[i];
+      const freshUrl = resolveTrackUrl(item);
+      if (!item.file && !freshUrl) {
+        subOverlay.textContent = '文件丢失，请重新选择该文件夹';
+        setImportStatus(`媒体「${item.name}」无可用文件或缓存已失效`, 'err');
+        renderPlaylist();
+        return;
+      }
+      const seq = ++playSeq;
+      if (!isHealing) netRetryCount = 0;
+      const targetSpeed = getEffectiveSpeed();
+      pl.speed = targetSpeed;
+      if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = ''; }
+      if (item.file) {
+        const url = URL.createObjectURL(item.file);
+        player._blobUrl = url;
+        player.src = url;
+      } else {
+        player.src = freshUrl;
+      }
+      appendDebugLog('info', `playTrack #${i + 1} ${item.name} speed=${targetSpeed}x resume=${Number(resumePos || 0).toFixed(2)}${isHealing ? ' [heal]' : ''}`);
+      applySpeedToPlayer(targetSpeed);
+      seekLockUntil = Date.now() + 400;
+      player.onloadedmetadata = null;
+      player.oncanplay = null;
+      player.load();
+      player.onloadedmetadata = () => {
+        if (seq !== playSeq) return;
+        applySpeedToPlayer(getEffectiveSpeed());
+        const safePos = sanitizeResumePos(resumePos, player.duration);
+        if (safePos > 0) player.currentTime = safePos;
+        if (autoPlay) {
+          ensureKeepAlive();
+          player.play().then(() => {
+            if (seq !== playSeq) return;
+            applySpeedToPlayer(getEffectiveSpeed());
+            playBtn.textContent = '⏸';
+            updateMediaSession();
+          }).catch((e) => {
+            if (seq !== playSeq || isAbortError(e)) return;
+            setImportStatus(`自动播放受阻: ${e?.message || e}`, 'err');
+          });
+        }
+      };
+      player.oncanplay = () => {
+        if (seq === playSeq) applySpeedToPlayer(getEffectiveSpeed());
+      };
+      loadSubtitleForTrack(item, resumePos);
+      renderPlaylist();
+      persistAll();
+    }
+
+    player.onerror = () => {
+      clearHealTimers();
+      const err = player.error;
+      const code = err ? err.code : 0;
+      const src = player.currentSrc || player.src || '';
+      const activeTrack = trackIdx;
+      const sessionAtError = playSeq;
+      appendDebugLog('err', `player.onerror code=${code} retry=${netRetryCount} src=${src}`);
+      if (code === 2 && activeTrack >= 0) {
+        const cb = handleCode2WithCircuitBreaker(player, activeTrack, src);
+        if (cb.action === 'stop') {
+          netRetryCount = 0;
+          setImportStatus(`缓存/分段读取多次同点中断(code=2)，已熔断 #${activeTrack + 1}`, 'err');
+          showToast('该文件同一位置多次断流，已停止自动续播', 5000);
+          playBtn.textContent = '▶';
+          return;
+        }
+        if (netRetryCount < 1) {
+          netRetryCount++;
+          const pos = sanitizeResumePos(cb.resumePos, player.duration);
+          const wasPlaying = !player.paused;
+          setTimeout(() => {
+            if (sessionAtError !== playSeq || trackIdx !== activeTrack) return;
+            playTrack(activeTrack, pos, wasPlaying, true);
+          }, 320);
+          return;
+        }
+      }
+      netRetryCount = 0;
+      resetStallBreaker();
+      const reason = code === 3
+        ? '解码异常(当前 MP4 编码不受支持，请转码为 H.264+AAC)'
+        : code === 2
+          ? '缓存/分段读取中断(code=2)，可切下一集或点播放重试'
+          : `播放错误(code=${code})`;
+      const msg = `${reason} ${src}`;
+      setImportStatus(msg, 'err');
+      showToast(msg, 5000);
+      playBtn.textContent = '▶';
+    };
+
+    player.onplaying = () => {
+      clearTimeout(stallHealTimer);
+      stallHealTimer = null;
+      netRetryCount = 0;
+      applySpeedToPlayer(getEffectiveSpeed());
+      appendDebugLog('info', `playing #${trackIdx + 1} rate=${player.playbackRate} pos=${(player.currentTime || 0).toFixed(2)}`);
+    };
+
+    player.onwaiting = () => {
+      appendDebugLog('warn', `waiting #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)} ready=${player.readyState}`);
+      scheduleLightStallHeal('waiting');
+    };
+
+    function saveProgressNow() {
+      const pl = playlists[currentListName];
+      if (!pl || trackIdx < 0 || !pl.tracks[trackIdx]) return;
+      pl.tracks[trackIdx].lastPos = player.currentTime || 0;
+      pl.lastTrackIdx = trackIdx;
+      pl.speed = getEffectiveSpeed();
+    }
+
+    function renderList() {
+      listEl.innerHTML = sentences.map((s, i) => `
+        <div class="item ${i===idx?'active':''}" onclick="jump(${i})">
+          <div class="item-meta"><span>#${i+1}</span><span>${fmt(s.start)} → ${fmt(s.end)}</span></div>
+          <div class="item-text ${masked?'masked':''}">${escapeHtml(s.text)}</div>
+        </div>`).join('');
+    }
+
+    function drawWave() {
+      const w = canvas.width, h = canvas.height, dur = player.duration || 10, cur = player.currentTime || 0;
+      ctx.clearRect(0, 0, w, h);
+      const bw = w / peaks.length, pr = cur / dur;
+      peaks.forEach((a, i) => {
+        const bh = a * (h - 10);
+        ctx.fillStyle = i/peaks.length <= pr ? '#2563eb' : '#94a3b8';
+        ctx.fillRect(i*bw+1, (h-bh)/2, Math.max(2, bw-2), bh);
+      });
+    }
+
+    canvas.onclick = (e) => {
+      if (!player.duration || trackIdx < 0) return;
+      const r = canvas.getBoundingClientRect();
+      const target = Math.max(0, Math.min(player.duration, ((e.clientX - r.left) / r.width) * player.duration));
+      seekLockUntil = Date.now() + 350;
+      resetStallBreaker();
+      player.currentTime = target;
+      const wasPlaying = !player.paused;
+      clearTimeout(seekHealTimer);
+      seekHealTimer = setTimeout(() => {
+        const cur = player.currentTime || 0;
+        const nearEnd = isFinite(player.duration) && player.duration > 0 && cur >= player.duration - 0.8;
+        if (trackIdx >= 0 && wasPlaying && (Math.abs(cur - target) > 2.5 || nearEnd) && (player.readyState < 2 || player.error || nearEnd)) {
+          appendDebugLog('warn', `seek 卡死轻量续播 target=${target.toFixed(2)} cur=${cur.toFixed(2)}`);
+          nudgeAndResume('seek-stuck');
+        }
+      }, 2200);
+    };
+
+    let rafId = null;
+    function startPrecisionLoop() {
+      stopPrecisionLoop();
+      const tick = () => {
+        if (!player.paused && repeatSentence) {
+          const cs = sentences[idx];
+          const cur = player.currentTime || 0;
+          if (cs && isFinite(cs.start) && isFinite(cs.end) && cs.end < 9000 && Date.now() > seekLockUntil) {
+            const rate = getEffectiveSpeed();
+            const endPad = (timingCfg.endPad || 0) * Math.max(1, rate);
+            const stopAt = Math.max(cs.start + 0.15, cs.end - endPad);
+            const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
+            if (cur >= stopAt || cur < restartAt - 0.25) {
+              seekLockUntil = Date.now() + 260;
+              player.currentTime = restartAt;
             }
-            lastStalledLogKey = key;
-            lastStalledLogAt = now;
-            return true;
-          };
+          }
+        }
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+    }
+    function stopPrecisionLoop() { if (rafId) { cancelAnimationFrame(rafId); rafId = null; } }
 
-          window.isNearTrackTail = function isNearTrackTail(mediaEl) {
-            if (!mediaEl) return false;
-            const dur = Number(mediaEl.duration);
-            const pos = Number(mediaEl.currentTime);
-            if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(pos)) return false;
-            return (dur - pos) <= TAIL_GUARD_SEC;
-          };
+    player.onplay = () => {
+      applySpeedToPlayer(getEffectiveSpeed());
+      playBtn.textContent = '⏸';
+      ensureKeepAlive();
+      startPrecisionLoop();
+      updateMediaSession();
+    };
+    player.onpause = () => {
+      clearTimeout(stallHealTimer);
+      stallHealTimer = null;
+      playBtn.textContent = '▶';
+      stopPrecisionLoop();
+      saveProgressNow();
+      persistAll();
+      updateMediaSession();
+    };
+    player.onstalled = player.onsuspend = () => {
+      ensureKeepAlive();
+      updateMediaSession();
+      if (shouldLogStalledEvent(trackIdx, 'stall')) {
+        appendDebugLog('warn', `stalled/suspend #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)}`);
+      }
+      scheduleLightStallHeal('stalled');
+    };
+    player.onended = () => {
+      clearHealTimers();
+      resetStallBreaker();
+      stopPrecisionLoop();
+      const pl = playlists[currentListName];
+      if (!pl || !pl.tracks.length) { playBtn.textContent = '▶'; return; }
+      if (trackLoopMode === 'single') { playTrack(trackIdx, 0, true); return; }
+      if (trackIdx + 1 < pl.tracks.length) playTrack(trackIdx + 1, 0, true);
+      else playBtn.textContent = '▶';
+    };
 
-          window.canRunNudgeAndResume = function canRunNudgeAndResume(mediaEl, trackIndex, reason) {
-            if (!mediaEl || trackIndex < 0 || trackIndex !== healTrackSession) return false;
-            if (badTrackBlacklist.has(trackIndex)) return false;
-            const pos = Number(mediaEl.currentTime);
-            const dur = Number(mediaEl.duration);
-            if (!Number.isFinite(pos) || pos < 0) return false;
-            if (Number.isFinite(dur) && dur > 0 && pos > dur + 0.5) return false;
-            if (window.isNearTrackTail(mediaEl) || reason === 'jump-tail') {
-              tailHealCount += 1;
-              if (tailHealCount > MAX_TAIL_HEAL_COUNT) {
-                if (typeof appendDebugLog === 'function') {
-                  appendDebugLog('warn', `尾段停止轻量续播 #${trackIndex + 1} pos=${pos.toFixed(2)} count=${tailHealCount}`);
-                }
-                return false;
-              }
-            }
-            return true;
-          };
+    function togglePlay() {
+      const pl = playlists[currentListName];
+      const curTrack = pl?.tracks?.[trackIdx >= 0 ? trackIdx : 0];
 
-          window.handleCode2WithCircuitBreaker = function handleCode2WithCircuitBreaker(mediaEl, trackIndex, srcUrl) {
-            const now = Date.now();
-            const pos = Number(mediaEl && mediaEl.currentTime ? mediaEl.currentTime : 0);
-            code2History = code2History.filter(
-              item => item.track === trackIndex && (now - item.at) <= CODE2_WINDOW_MS
-            );
-            const samePointCount = code2History.filter(
-              item => Math.abs(item.pos - pos) <= CODE2_SAME_POINT_EPS
-            ).length;
-            code2History.push({ track: trackIndex, pos, at: now });
-            if (samePointCount >= MAX_CODE2_SAME_POINT) {
-              badTrackBlacklist.add(trackIndex);
-              if (typeof appendDebugLog === 'function') {
-                appendDebugLog('err', `code=2 同点熔断 #${trackIndex + 1} pos=${pos.toFixed(2)} (停止续播) src=${srcUrl || ''}`);
-              }
-              try { mediaEl && mediaEl.pause && mediaEl.pause(); } catch {}
-              return { action: 'stop', resumePos: pos };
-            }
-            const safeResume = window.isNearTrackTail(mediaEl) ? Math.max(0, pos - 0.2) : pos;
-            if (typeof appendDebugLog === 'function') {
-              appendDebugLog('warn', `code=2 安全恢复 #${trackIndex + 1} ${pos.toFixed(2)} -> ${safeResume.toFixed(2)}`);
-            }
-            return { action: 'retry', resumePos: safeResume };
-          };
-          // === XINTINGLI_STALLED_GUARD_END ==="""
+      if (!player.src || player.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+        if (curTrack) {
+          playTrack(trackIdx >= 0 ? trackIdx : 0, curTrack.lastPos || 0, true);
+          return;
+        }
+        showToast('请先选择文件夹导入音视频');
+        return;
+      }
 
-          if start_marker in s and end_marker in s:
-              pre = s.split(start_marker, 1)[0]
-              post = s.split(end_marker, 1)[1]
-              s = pre + guard_block + post
-          elif "</script>" in s:
-              idx = s.rfind("</script>")
-              s = s[:idx] + "\n" + guard_block + "\n" + s[idx:]
+      if (player.error) {
+        resetStallBreaker();
+        resetTrackGuard(trackIdx >= 0 ? trackIdx : 0);
+        playTrack(trackIdx >= 0 ? trackIdx : 0, sanitizeResumePos(player.currentTime || 0, player.duration), true);
+        return;
+      }
 
-          p.write_text(s, encoding="utf-8")
-          PY
+      if (player.paused) {
+        const nearEnd = isFinite(player.duration) && player.duration > 0 && (player.currentTime || 0) >= player.duration - 1.2;
+        if (nearEnd && trackIdx >= 0) {
+          resetStallBreaker();
+          resetTrackGuard(trackIdx);
+          playTrack(trackIdx, 0, true);
+          return;
+        }
+        ensureKeepAlive();
+        player.play().then(() => {
+          scheduleLightStallHeal('fake-play', 1500);
+        }).catch((e) => {
+          if (isAbortError(e)) return;
+          const msg = `播放失败: ${e?.message || e}`;
+          setImportStatus(msg, 'err');
+          showToast(msg, 5000);
+        });
+      } else {
+        player.pause();
+      }
+    }
 
-      - name: Sync Capacitor Android
-        run: |
-          ./node_modules/.bin/cap sync android
-          ls -la android/app/src/main/assets/capacitor.config.json || true
+    function setSpeed(val, persist = true) {
+      const rate = Number(val) || 1;
+      applySpeedToPlayer(rate);
+      if (persist) {
+        if (playlists[currentListName]) playlists[currentListName].speed = rate;
+        persistAll();
+      }
+      updateMediaSession();
+    }
 
-      - name: Assemble Debug APK
-        working-directory: android
-        run: |
-          ./gradlew assembleDebug --offline --stacktrace || ./gradlew assembleDebug --stacktrace
-          ls -lh app/build/outputs/apk/debug/
+    function stepSpeed(delta) {
+      const cur = getEffectiveSpeed();
+      const curIdx = speedSteps.indexOf(cur);
+      const nextIdx = Math.max(0, Math.min(speedSteps.length - 1, (curIdx === -1 ? 4 : curIdx) + delta));
+      setSpeed(speedSteps[nextIdx]);
+    }
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: xintingli-repeater-debug-apk-${{ github.run_number }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-# 版本: 第9版 (name小写修正 + cache-v12 + Patch Web Assets 幂等守卫对齐 www/index.html v6)
+    function seekRelative(deltaSec) {
+      if (!player.src) return;
+      const dur = isFinite(player.duration) && player.duration > 0 ? player.duration : Infinity;
+      seekLockUntil = Date.now() + 260;
+      resetStallBreaker();
+      player.currentTime = Math.max(0, Math.min(dur, (player.currentTime || 0) + deltaSec));
+    }
+
+    function switchTrackByRemote(delta) {
+      const pl = playlists[currentListName];
+      if (!pl || !pl.tracks.length) return;
+      const nextIdx = trackIdx + delta;
+      if (nextIdx >= 0 && nextIdx < pl.tracks.length) playTrack(nextIdx, 0, true);
+    }
+
+    function findSentenceIndexByTime(t) {
+      if (!Array.isArray(sentences) || !sentences.length) return 0;
+      const pad = timingCfg.startPad || 0;
+      const hit = sentences.findIndex(s => t >= Math.max(0, s.start - pad) && t < s.end);
+      if (hit !== -1) return hit;
+      let best = 0;
+      for (let i = 0; i < sentences.length; i++) {
+        if (sentences[i].start <= t) best = i;
+        else break;
+      }
+      return best;
+    }
+
+    function canTriggerBoundaryNav() {
+      const now = Date.now();
+      if (now < boundaryNavLockUntil) return false;
+      boundaryNavLockUntil = now + 260;
+      return true;
+    }
+
+    function nextTrackAfterEnd() {
+      const pl = playlists[currentListName];
+      if (!pl || !Array.isArray(pl.tracks) || !pl.tracks.length || !canTriggerBoundaryNav()) return false;
+      if (trackLoopMode === 'single') {
+        jump(0);
+        return true;
+      }
+      if (trackIdx + 1 < pl.tracks.length) {
+        clearHealTimers();
+        resetStallBreaker();
+        playTrack(trackIdx + 1, 0, true);
+        return true;
+      }
+      showToast('已经是最后一首了');
+      return false;
+    }
+
+    function prevTrackBeforeStart() {
+      const pl = playlists[currentListName];
+      if (!pl || !Array.isArray(pl.tracks) || !pl.tracks.length || !canTriggerBoundaryNav()) return false;
+      if (trackLoopMode === 'single') {
+        jump(Math.max(0, sentences.length - 1));
+        return true;
+      }
+      if (trackIdx > 0) {
+        clearHealTimers();
+        resetStallBreaker();
+        playTrack(trackIdx - 1, 0, true);
+        return true;
+      }
+      showToast('已经是第一首了');
+      return false;
+    }
+
+    function jump(i) {
+      if (!Array.isArray(sentences) || !sentences.length) return;
+      if (i >= sentences.length) { nextTrackAfterEnd(); return; }
+      if (i < 0) { prevTrackBeforeStart(); return; }
+
+      idx = i;
+      clearHealTimers();
+      resetStallBreaker();
+      seekLockUntil = Date.now() + 350;
+
+      const s = sentences[idx];
+      const hasDur = isFinite(player.duration) && player.duration > 0;
+      const dur = hasDur ? player.duration : Infinity;
+
+      if (player.src && s && isFinite(s.start)) {
+        const pad = repeatSentence ? (timingCfg.startPad || 0) : 0;
+        let target = Math.max(0, s.start - pad);
+        if (hasDur && dur > 1.0 && target >= dur - 0.6) {
+          if (i === sentences.length - 1 && !repeatSentence) {
+            nextTrackAfterEnd();
+            return;
+          }
+          target = Math.max(0, dur - 1.2);
+        } else if (hasDur) {
+          target = Math.min(dur - 0.25, target);
+        }
+        try { player.currentTime = Math.max(0, target); } catch (_) {}
+        if (player.paused) {
+          ensureKeepAlive();
+          player.play().catch((e) => { if (!isAbortError(e)) appendDebugLog('warn', e.message); });
+        } else {
+          scheduleLightStallHeal('jump-tail', 1400);
+        }
+      }
+      if (s) subOverlay.textContent = s.text;
+      renderList();
+      updateMediaSession();
+    }
+
+    function prevSentence() {
+      if (!sentences.length) return;
+      if (idx > 0) { jump(idx - 1); return; }
+      prevTrackBeforeStart();
+    }
+
+    function nextSentence() {
+      if (!sentences.length) return;
+      if (idx < sentences.length - 1) { jump(idx + 1); return; }
+      nextTrackAfterEnd();
+    }
+
+    function toggleRepeatSentence() {
+      repeatSentence = !repeatSentence;
+      repeatBtn.classList.toggle('btn-active', repeatSentence);
+      if (repeatSentence && Array.isArray(sentences) && sentences.length) {
+        const cur = player.currentTime || 0;
+        idx = findSentenceIndexByTime(cur);
+        seekLockUntil = Date.now() + 300;
+        const cs = sentences[idx];
+        const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
+        if (player.src && isFinite(cs.start) && cs.end < 9000 && (cur < restartAt - 0.3 || cur > cs.end + 0.3)) {
+          player.currentTime = restartAt;
+        }
+        subOverlay.textContent = cs.text;
+        renderList();
+      }
+      updateMediaSession();
+    }
+
+    const toggleBlind = () => { blindOverlay.classList.toggle('show'); blindBtn.classList.toggle('btn-active'); };
+    const toggleMask = () => { masked = !masked; subOverlay.classList.toggle('hidden', masked); maskBtn.classList.toggle('btn-active', masked); renderList(); };
+    const toggleTheme = () => { const d = document.documentElement.getAttribute('data-theme') === 'dark'; document.documentElement.setAttribute('data-theme', d ? 'light' : 'dark'); };
+
+    let wakeLock = null;
+    async function toggleWakeLock() {
+      if (!('wakeLock' in navigator)) return;
+      if (!wakeLock) {
+        try { wakeLock = await navigator.wakeLock.request('screen'); wakeBtn.classList.add('btn-active'); wakeLock.addEventListener('release', () => { wakeLock = null; wakeBtn.classList.remove('btn-active'); }); } catch {}
+      } else { await wakeLock.release(); wakeLock = null; wakeBtn.classList.remove('btn-active'); }
+    }
+
+    let audioCtx = null, keepOsc = null;
+    function ensureKeepAlive() {
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        if (keepOsc) return;
+        keepOsc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0.0001;
+        keepOsc.connect(gain); gain.connect(audioCtx.destination); keepOsc.start();
+      } catch {}
+    }
+
+    let lastSaveTs = 0;
+    player.ontimeupdate = () => {
+      const cur = player.currentTime || 0;
+      timeDisplay.textContent = `${fmt(cur)} / ${fmt(player.duration || 0)}`;
+      drawWave();
+      if (!repeatSentence && hasSubtitles) {
+        const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
+        if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
+      }
+      const now = Date.now();
+      if (now - lastSaveTs > 5000) { lastSaveTs = now; saveProgressNow(); }
+    };
+
+    let lastRawCode = '', lastRawTs = 0;
+    let tapTimer = null, lastCode = '', tapCount = 0;
+    function dispatchMediaKey(code) {
+      let norm = (code === 'MediaPlay' || code === 'MediaPause') ? 'MediaPlayPause' : code;
+      if (norm === 'ScrollUp') norm = 'MediaTrackPrevious';
+      if (norm === 'ScrollDown') norm = 'MediaTrackNext';
+      const now = Date.now();
+      if (norm === lastRawCode && (now - lastRawTs) < 280) { lastRawTs = now; return; }
+      lastRawCode = norm; lastRawTs = now;
+      if (norm === lastCode && tapTimer) tapCount++;
+      else { clearTimeout(tapTimer); lastCode = norm; tapCount = 1; }
+      clearTimeout(tapTimer);
+      tapTimer = setTimeout(() => {
+        if (norm === 'MediaPlayPause') {
+          if (tapCount >= 4) toggleAutoFeaturesByRemote();
+          else if (tapCount === 2) toggleRepeatSentence();
+          else togglePlay();
+        } else if (norm === 'MediaTrackPrevious' || norm === 'VolumeDown') {
+          if (tapCount >= 4) switchTrackByRemote(-1);
+          else if (tapCount === 3) setSpeed(1);
+          else if (tapCount === 2) stepSpeed(-1);
+          else if (hasSubtitles) prevSentence();
+          else seekRelative(-10);
+        } else if (norm === 'MediaTrackNext' || norm === 'VolumeUp') {
+          if (tapCount >= 4) switchTrackByRemote(1);
+          else if (tapCount === 3) setSpeed(1);
+          else if (tapCount === 2) stepSpeed(1);
+          else if (hasSubtitles) nextSentence();
+          else seekRelative(10);
+        }
+        tapTimer = null; lastCode = ''; tapCount = 0;
+      }, 560);
+    }
+
+    function updateMediaSession() {
+      const curTrack = playlists[currentListName]?.tracks[trackIdx];
+      const s = sentences[idx];
+      const title = hasSubtitles && s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '听力复读机');
+      const modeText = trackLoopMode === 'single' ? ' · 单篇循环' : '';
+      const rate = getEffectiveSpeed();
+      const artist = `${currentListName || '本地'} · ${rate}x${modeText}${repeatSentence ? ' · 单句重复' : ''}`;
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album: repeatSentence ? '单句重复中' : '听力复读机' });
+        navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
+        const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch {} };
+        safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlayPause'); });
+        safeSet('pause', () => dispatchMediaKey('MediaPlayPause'));
+        safeSet('stop', () => { if (!player.paused) player.pause(); });
+        safeSet('previoustrack', () => dispatchMediaKey('MediaTrackPrevious'));
+        safeSet('nexttrack', () => dispatchMediaKey('MediaTrackNext'));
+        safeSet('seekbackward', () => dispatchMediaKey('MediaTrackPrevious'));
+        safeSet('seekforward', () => dispatchMediaKey('MediaTrackNext'));
+      }
+      try { if (window.AndroidBridge?.setPlaybackState) window.AndroidBridge.setPlaybackState(!player.paused, title, artist); } catch {}
+    }
+
+    window.addEventListener('xintingli-media-key', (e) => {
+      let detail = e?.detail;
+      if (typeof detail === 'string') { try { detail = JSON.parse(detail); } catch {} }
+      const code = detail?.code || detail;
+      if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { saveProgressNow(); persistAll(); ensureKeepAlive(); }
+      else { ensureKeepAlive(); }
+      updateMediaSession();
+    });
+    window.addEventListener('focus', () => { ensureKeepAlive(); updateMediaSession(); });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.repeat) return;
+      const code = e.code || e.key;
+      if (code === 'MediaPlayPause' || e.keyCode === 179) { e.preventDefault(); dispatchMediaKey('MediaPlayPause'); }
+      else if (code === 'MediaTrackPrevious' || e.keyCode === 177) { e.preventDefault(); dispatchMediaKey('MediaTrackPrevious'); }
+      else if (code === 'MediaTrackNext' || e.keyCode === 176) { e.preventDefault(); dispatchMediaKey('MediaTrackNext'); }
+      else if (code === 'PageUp' || code === 'ArrowUp') { e.preventDefault(); dispatchMediaKey('ScrollUp'); }
+      else if (code === 'PageDown' || code === 'ArrowDown') { e.preventDefault(); dispatchMediaKey('ScrollDown'); }
+      else if (code === 'Space') { e.preventDefault(); togglePlay(); }
+      else if (code === 'ArrowLeft') prevSentence();
+      else if (code === 'ArrowRight') nextSentence();
+    });
+
+    loadSavedPlaylists().then(() => {
+      syncTrackModeUI();
+      syncMergeAndVadUI();
+      refreshListSelect();
+      renderList();
+      drawWave();
+      updateMediaSession();
+      try {
+        const last = window.AndroidBridge?.getLastStatus?.();
+        if (last) {
+          setImportStatus(last, 'err');
+          appendDebugLog('warn', `Native lastStatus: ${last}`);
+        }
+      } catch {}
+    });
+  </script>
+</body>
+</html>
+<!-- 版本: 第6版 (www/index.html - 300ms stalled去重、尾段停止续播与 code=2 同点熔断) -->
