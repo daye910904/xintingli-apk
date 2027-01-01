@@ -239,6 +239,7 @@
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
     let sleepEndTs = 0;
     let sleepInterval = null;
+    const warnedEmptyBridgeIds = new Set();
 
     let rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」创建列表（自动匹配字幕与保存进度）' }];
     let unmergedRawSentences = rawSentences.slice();
@@ -303,6 +304,7 @@
 
     function clearDebugLogs() {
       debugLogs.length = 0;
+      warnedEmptyBridgeIds.clear();
       renderDebugLogs();
       showToast('日志已清空');
     }
@@ -376,13 +378,37 @@
       showToast(`已设置 ${mins} 分钟后自动暂停`);
     }
 
+    function extractBatchIdFromUrl(url) {
+      const m = String(url || '').match(/\/media\/([^/]+)\//);
+      return m ? m[1] : '';
+    }
+
+    function syncActiveMediaBatch(item) {
+      if (!item || item.file) return;
+      const batchId = item.batchId || extractBatchIdFromUrl(item.url);
+      if (batchId) item.batchId = batchId;
+      try {
+        if (typeof window.AndroidBridge?.setActiveMediaBatch === 'function') {
+          window.AndroidBridge.setActiveMediaBatch(batchId || '', item.id || '');
+        }
+      } catch {}
+    }
+
     function resolveTrackUrl(item) {
       if (!item || item.file) return '';
-      if (item.id && window.AndroidBridge?.getMediaUrl) {
+      if (item.id && typeof window.AndroidBridge?.getMediaUrl === 'function') {
         try {
           const fresh = window.AndroidBridge.getMediaUrl(item.id);
-          if (fresh) { item.url = fresh; return fresh; }
-          appendDebugLog('warn', `resolveTrackUrl empty id=${item.id} (缓存可能已被清理)`);
+          if (fresh) {
+            item.url = fresh;
+            item.batchId = extractBatchIdFromUrl(fresh) || item.batchId || '';
+            warnedEmptyBridgeIds.delete(item.id);
+            return fresh;
+          }
+          if (!warnedEmptyBridgeIds.has(item.id)) {
+            warnedEmptyBridgeIds.add(item.id);
+            appendDebugLog('warn', `resolveTrackUrl empty id=${item.id} (缓存可能已被清理)`);
+          }
         } catch (e) {
           appendDebugLog('err', `resolveTrackUrl error: ${e?.message || e}`);
         }
@@ -433,7 +459,7 @@
           const entry = {
             id: it.id || '', name, relPath: rel, dir, stem,
             stemLower: stem.toLowerCase(), normStem: normStem(name),
-            url: it.url || '', mime: it.mime || ''
+            url: it.url || '', batchId: it.batchId || extractBatchIdFromUrl(it.url), mime: it.mime || ''
           };
           if (MEDIA_EXT.test(name) || (it.mime || '').startsWith('audio/') || (it.mime || '').startsWith('video/')) mediaItems.push(entry);
           else if (SUB_EXT.test(name)) subItems.push(entry);
@@ -657,7 +683,7 @@
             tracks: (pl.tracks || []).map(t => ({
               id: t.id || '', name: t.name, relPath: t.relPath, dir: t.dir, stem: t.stem,
               stemLower: t.stemLower, normStem: t.normStem, lastPos: t.lastPos || 0,
-              url: t.url || '', mime: t.mime || '',
+              url: t.url || '', batchId: t.batchId || extractBatchIdFromUrl(t.url), mime: t.mime || '',
               subtitleName: t.subtitleName || '', subtitleText: t.subtitleText || '',
               mediaBlob: t.file || t.mediaBlob || null,
               subtitleBlob: t.subtitleFile || t.subtitleBlob || null
@@ -697,7 +723,8 @@
               name: item.name, lastTrackIdx: item.lastTrackIdx || 0, speed: Number(item.speed) || 1,
               tracks: (item.tracks || []).map(t => ({
                 ...t, file: t.mediaBlob || null, subtitleFile: t.subtitleBlob || null,
-                subtitleText: t.subtitleText || '', url: t.url || ''
+                subtitleText: t.subtitleText || '', url: t.url || '',
+                batchId: t.batchId || extractBatchIdFromUrl(t.url)
               }))
             };
           }
@@ -711,7 +738,10 @@
           setSpeed(pl.speed || metaSpeed || 1, false);
           const startIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
           const first = pl.tracks[startIdx];
-          if (first) resolveTrackUrl(first);
+          if (first) {
+            syncActiveMediaBatch(first);
+            resolveTrackUrl(first);
+          }
           if (first?.file || first?.url) playTrack(startIdx, first?.lastPos || 0, false);
           setImportStatus(`已恢复列表「${currentListName}」`, 'ok');
         } else {
@@ -847,7 +877,7 @@
         mediaFiles.sort((a, b) => natCompare(a.relPath, b.relPath));
         const tracks = mediaFiles.map(m => {
           const sub = matchSubtitle(m, subFiles);
-          return { ...m, url: '', mediaBlob: m.file, subtitleFile: sub ? sub.file : null, subtitleBlob: sub ? sub.file : null, subtitleName: sub ? sub.name : '', subtitleText: '', lastPos: 0 };
+          return { ...m, url: '', batchId: '', mediaBlob: m.file, subtitleFile: sub ? sub.file : null, subtitleBlob: sub ? sub.file : null, subtitleName: sub ? sub.name : '', subtitleText: '', lastPos: 0 };
         });
         playlists[folderName] = { name: folderName, tracks, lastTrackIdx: 0, speed: currentSpeed || 1 };
         lastFolder = folderName;
@@ -999,6 +1029,7 @@
       trackIdx = i;
       pl.lastTrackIdx = i;
       const item = pl.tracks[i];
+      syncActiveMediaBatch(item);
       const freshUrl = resolveTrackUrl(item);
       if (!item.file && !freshUrl) {
         subOverlay.textContent = '缓存批次已失效，请重新选择该文件夹';
@@ -1063,6 +1094,7 @@
       const item = pl?.tracks?.[activeTrack];
       if (code === 2 && item && !item.file && code2ReloadedSeq !== seq) {
         code2ReloadedSeq = seq;
+        syncActiveMediaBatch(item);
         const freshUrl = resolveTrackUrl(item);
         if (freshUrl) {
           const safePos = sanitizeResumePos(pos, player.duration);
@@ -1440,4 +1472,4 @@
   </script>
 </body>
 </html>
-<!-- 版本: 第8.0版 (推翻重写播放器内核与单句循环：单一 playSeq、受控单次 code=2 重拉、纯 timeupdate 循环) -->
+<!-- 版本: 第8.1版 (同步活跃批次给原生桥、持久化 batchId、resolveTrackUrl 空告警去重) -->
