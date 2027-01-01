@@ -266,6 +266,7 @@
     let seekHealTimer = null;
     let stallHealTimer = null;
     let softRetryTimer = null;
+    let healFallbackTimer = null;
     let persistTimer = null;
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
     let sleepEndTs = 0;
@@ -504,7 +505,7 @@
             appendDebugLog('info', `resolveTrackUrl fresh id=${item.id}`);
             return fresh;
           }
-          appendDebugLog('warn', `resolveTrackUrl empty for id=${item.id}`);
+          appendDebugLog('warn', `resolveTrackUrl empty for id=${item.id} (可能已被 pruneOldCacheBatches 淘汰)`);
         } catch (e) {
           appendDebugLog('err', `resolveTrackUrl error id=${item.id}: ${e?.message || e}`);
         }
@@ -1198,9 +1199,11 @@
       clearTimeout(seekHealTimer);
       clearTimeout(stallHealTimer);
       clearTimeout(softRetryTimer);
+      clearTimeout(healFallbackTimer);
       seekHealTimer = null;
       stallHealTimer = null;
       softRetryTimer = null;
+      healFallbackTimer = null;
     }
 
     function resetStallBreaker() {
@@ -1293,7 +1296,7 @@
       const item = pl.tracks[i];
       const freshUrl = resolveTrackUrl(item);
       if (!item.file && !freshUrl) {
-        subOverlay.textContent = '文件丢失，请重新选择该文件夹';
+        subOverlay.textContent = '缓存批次已失效，请重新选择该文件夹';
         setImportStatus(`媒体「${item.name}」无可用文件或缓存已失效`, 'err');
         renderPlaylist();
         return;
@@ -1383,20 +1386,24 @@
             try {
               if (safePos > 0) player.currentTime = safePos;
               if (wasPlaying) {
-                const p = player.play();
-                const fallbackHeal = () => {
+                const triggerFallbackHeal = () => {
+                  clearTimeout(healFallbackTimer);
+                  healFallbackTimer = null;
                   if (sessionAtError !== playSeq || trackIdx !== activeTrack || badTrackBlacklist.has(activeTrack)) return;
                   if (!player.paused) return;
                   netRetryCount = 2;
                   appendDebugLog('warn', `code=2 局部恢复未拉起，升级整曲 heal #${activeTrack + 1} pos=${safePos.toFixed(2)}`);
                   playTrack(activeTrack, safePos, true, true);
                 };
+                const p = player.play();
                 if (p && typeof p.catch === 'function') {
-                  p.catch(fallbackHeal);
+                  p.catch(triggerFallbackHeal);
                 }
-                softRetryTimer = setTimeout(fallbackHeal, 350);
+                healFallbackTimer = setTimeout(triggerFallbackHeal, 420);
               }
             } catch (e) {
+              clearTimeout(healFallbackTimer);
+              healFallbackTimer = null;
               appendDebugLog('warn', `局部恢复异常，改走 heal: ${e?.message || e}`);
               playTrack(activeTrack, safePos, wasPlaying, true);
             }
@@ -1405,8 +1412,8 @@
         }
         netRetryCount = 2;
         appendDebugLog('warn', `code=2 整曲 heal #${activeTrack + 1} pos=${safePos.toFixed(2)}`);
-        softRetryTimer = setTimeout(() => {
-          softRetryTimer = null;
+        healFallbackTimer = setTimeout(() => {
+          healFallbackTimer = null;
           if (sessionAtError !== playSeq || trackIdx !== activeTrack) return;
           playTrack(activeTrack, safePos, wasPlaying, true);
         }, 420);
@@ -1428,6 +1435,8 @@
     player.onplaying = () => {
       clearTimeout(stallHealTimer);
       stallHealTimer = null;
+      clearTimeout(healFallbackTimer);
+      healFallbackTimer = null;
       netRetryCount = 0;
       applySpeedToPlayer(getEffectiveSpeed());
       appendDebugLog('info', `playing #${trackIdx + 1} rate=${player.playbackRate} pos=${(player.currentTime || 0).toFixed(2)} buf=[${describeBuffered()}]`);
@@ -1882,8 +1891,16 @@
 
     window.addEventListener('xintingli-media-key', (e) => {
       let detail = e?.detail;
-      if (typeof detail === 'string') { try { detail = JSON.parse(detail); } catch (err) { appendDebugLog('warn', `media-key parse failed: ${err?.message || err}`); } }
-      const code = detail?.code || detail;
+      if (typeof detail === 'string') {
+        const trimmed = detail.trim();
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+          try { detail = JSON.parse(trimmed); }
+          catch (err) { appendDebugLog('warn', `media-key parse failed: ${err?.message || err}`); }
+        } else {
+          detail = trimmed;
+        }
+      }
+      const code = (detail && typeof detail === 'object') ? detail.code : detail;
       appendDebugLog('info', `xintingli-media-key code=${code}`);
       if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }
     });
@@ -1929,4 +1946,4 @@
   </script>
 </body>
 </html>
-<!-- 版本: 第7.3版+日志 (收紧 repeatSentence 回跳门槛、code=2 局部恢复失败自动升级 heal、persistAll 防抖) -->
+<!-- 版本: 第7.4版 (拆分 code=2 局部恢复与 heal 定时器、兼容纯字符串 media-key、强化缓存失效提示) -->
