@@ -191,6 +191,15 @@
     const MAX_STALL_HEAL = 3;
     const STALL_DEBOUNCE_MS = 1800;
     const SEEK_STEP_SEC = 0.15;
+
+    // 300ms 同曲去重 + 尾段停止轻量续播 + code=2 同点熔断参数
+    const STALLED_LOG_DEDUP_MS = 300;
+    const TAIL_GUARD_SEC = 1.5;
+    const MAX_TAIL_HEAL_COUNT = 2;
+    const CODE2_SAME_POINT_EPS = 1.2;
+    const CODE2_WINDOW_MS = 15000;
+    const MAX_CODE2_SAME_POINT = 2;
+
     const player = document.getElementById('player');
     const canvas = document.getElementById('waveCanvas');
     const ctx = canvas.getContext('2d');
@@ -234,6 +243,13 @@
     let netRetryCount = 0;
     let lastStallHealPos = -1;
     let stallHealCount = 0;
+    let lastStalledLogKey = '';
+    let lastStalledLogAt = 0;
+    let healTrackSession = -1;
+    let tailHealCount = 0;
+    let code2History = [];
+    const badTrackBlacklist = new Set();
+
     let rawSentences = [{ start: 0, end: 9999, text: '点击「📁 选文件夹」创建列表（自动匹配字幕与保存进度）' }];
     let unmergedRawSentences = rawSentences.slice();
     let sentences = rawSentences.slice();
@@ -275,6 +291,71 @@
       renderDebugLogs();
       if (level === 'err') console.error(text);
       else if (level === 'warn') console.warn(text);
+    }
+
+    function shouldLogStalledEvent(trackIndex, kind) {
+      const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const key = `${trackIndex}:${kind}`;
+      if (key === lastStalledLogKey && (now - lastStalledLogAt) < STALLED_LOG_DEDUP_MS) {
+        return false;
+      }
+      lastStalledLogKey = key;
+      lastStalledLogAt = now;
+      return true;
+    }
+
+    function resetTrackGuard(trackIndex) {
+      healTrackSession = trackIndex;
+      tailHealCount = 0;
+      code2History = [];
+      lastStalledLogKey = '';
+      lastStalledLogAt = 0;
+    }
+
+    function isNearTrackTail(mediaEl) {
+      if (!mediaEl) return false;
+      const dur = Number(mediaEl.duration);
+      const pos = Number(mediaEl.currentTime);
+      if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(pos)) return false;
+      return (dur - pos) <= TAIL_GUARD_SEC;
+    }
+
+    function canRunNudgeAndResume(mediaEl, trackIndex, reason) {
+      if (!mediaEl || trackIndex < 0 || trackIndex !== healTrackSession) return false;
+      if (badTrackBlacklist.has(trackIndex)) return false;
+      const pos = Number(mediaEl.currentTime);
+      const dur = Number(mediaEl.duration);
+      if (!Number.isFinite(pos) || pos < 0) return false;
+      if (Number.isFinite(dur) && dur > 0 && pos > dur + 0.5) return false;
+      if (isNearTrackTail(mediaEl) || reason === 'jump-tail') {
+        tailHealCount += 1;
+        if (tailHealCount > MAX_TAIL_HEAL_COUNT) {
+          appendDebugLog('warn', `尾段停止轻量续播 #${trackIndex + 1} pos=${pos.toFixed(2)} count=${tailHealCount}`);
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function handleCode2WithCircuitBreaker(mediaEl, trackIndex, srcUrl) {
+      const now = Date.now();
+      const pos = Number(mediaEl?.currentTime || 0);
+      code2History = code2History.filter(
+        item => item.track === trackIndex && (now - item.at) <= CODE2_WINDOW_MS
+      );
+      const samePointCount = code2History.filter(
+        item => Math.abs(item.pos - pos) <= CODE2_SAME_POINT_EPS
+      ).length;
+      code2History.push({ track: trackIndex, pos, at: now });
+      if (samePointCount >= MAX_CODE2_SAME_POINT) {
+        badTrackBlacklist.add(trackIndex);
+        appendDebugLog('err', `code=2 同点熔断 #${trackIndex + 1} pos=${pos.toFixed(2)} (停止续播) src=${srcUrl || ''}`);
+        try { mediaEl?.pause?.(); } catch {}
+        return { action: 'stop', resumePos: pos };
+      }
+      const safeResume = isNearTrackTail(mediaEl) ? Math.max(0, pos - 0.2) : pos;
+      appendDebugLog('warn', `code=2 安全恢复 #${trackIndex + 1} ${pos.toFixed(2)} -> ${safeResume.toFixed(2)}`);
+      return { action: 'retry', resumePos: safeResume };
     }
 
     function toggleLogPanel() {
@@ -334,7 +415,9 @@
       const hit = e?.name === 'AbortError'
         || msg.includes('interrupted by a new load request')
         || msg.includes('interrupted by a call to pause()');
-      if (hit) appendDebugLog('warn', `过滤播放中断: ${msg}`);
+      if (hit && !msg.includes('interrupted by a new load request')) {
+        appendDebugLog('warn', `过滤播放中断: ${msg}`);
+      }
       return hit;
     }
 
@@ -818,6 +901,7 @@
       delete playlists[targetName];
       clearHealTimers();
       resetStallBreaker();
+      resetTrackGuard(-1);
       player.pause();
       if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = ''; }
       player.removeAttribute('src');
@@ -1061,6 +1145,10 @@
 
     function nudgeAndResume(reason) {
       if (player.paused || player.ended || trackIdx < 0) return;
+      const sessionAtCall = playSeq;
+      const trackAtCall = trackIdx;
+      if (!canRunNudgeAndResume(player, trackAtCall, reason)) return;
+
       const cur = Number(player.currentTime || 0);
       const sameSpot = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 3.0;
       if (sameSpot && stallHealCount >= MAX_STALL_HEAL) {
@@ -1087,7 +1175,7 @@
       const p = player.play();
       if (p && typeof p.catch === 'function') {
         p.catch((e) => {
-          if (isAbortError(e)) return;
+          if (sessionAtCall !== playSeq || isAbortError(e)) return;
           appendDebugLog('warn', `play() 续播被拒: ${e?.message || e}`);
         });
       }
@@ -1095,11 +1183,14 @@
 
     function scheduleLightStallHeal(reason, delayMs = STALL_DEBOUNCE_MS) {
       if (player.paused || player.ended || trackIdx < 0) return;
+      if (badTrackBlacklist.has(trackIdx)) return;
+      if (isNearTrackTail(player) && tailHealCount >= MAX_TAIL_HEAL_COUNT) return;
       if (stallHealTimer) return;
       const beforePos = Number(player.currentTime || 0);
+      const sessionAtSchedule = playSeq;
       stallHealTimer = setTimeout(() => {
         stallHealTimer = null;
-        if (player.paused || player.ended || trackIdx < 0) return;
+        if (sessionAtSchedule !== playSeq || player.paused || player.ended || trackIdx < 0) return;
         const cur = Number(player.currentTime || 0);
         if (Math.abs(cur - beforePos) < 0.15 || player.readyState < 2) {
           nudgeAndResume(reason);
@@ -1117,6 +1208,7 @@
       clearHealTimers();
       if (!isHealing || trackIdx !== i) {
         resetStallBreaker();
+        resetTrackGuard(i);
       }
       saveProgressNow();
       trackIdx = i;
@@ -1178,16 +1270,28 @@
       const err = player.error;
       const code = err ? err.code : 0;
       const src = player.currentSrc || player.src || '';
+      const activeTrack = trackIdx;
+      const sessionAtError = playSeq;
       appendDebugLog('err', `player.onerror code=${code} retry=${netRetryCount} src=${src}`);
-      if (code === 2 && netRetryCount < 1 && trackIdx >= 0) {
-        netRetryCount++;
-        const cur = Number(player.currentTime || 0);
-        const nearStall = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 3.0;
-        const pos = sanitizeResumePos(nearStall ? cur + 0.6 : cur, player.duration);
-        const wasPlaying = !player.paused;
-        appendDebugLog('warn', `code=2 恢复重试 #${netRetryCount} pos=${cur.toFixed(2)} -> ${pos.toFixed(2)}`);
-        setTimeout(() => playTrack(trackIdx, pos, wasPlaying, true), 320);
-        return;
+      if (code === 2 && activeTrack >= 0) {
+        const cb = handleCode2WithCircuitBreaker(player, activeTrack, src);
+        if (cb.action === 'stop') {
+          netRetryCount = 0;
+          setImportStatus(`缓存/分段读取多次同点中断(code=2)，已熔断 #${activeTrack + 1}`, 'err');
+          showToast('该文件同一位置多次断流，已停止自动续播', 5000);
+          playBtn.textContent = '▶';
+          return;
+        }
+        if (netRetryCount < 1) {
+          netRetryCount++;
+          const pos = sanitizeResumePos(cb.resumePos, player.duration);
+          const wasPlaying = !player.paused;
+          setTimeout(() => {
+            if (sessionAtError !== playSeq || trackIdx !== activeTrack) return;
+            playTrack(activeTrack, pos, wasPlaying, true);
+          }, 320);
+          return;
+        }
       }
       netRetryCount = 0;
       resetStallBreaker();
@@ -1304,7 +1408,9 @@
     player.onstalled = player.onsuspend = () => {
       ensureKeepAlive();
       updateMediaSession();
-      appendDebugLog('warn', `stalled/suspend #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)}`);
+      if (shouldLogStalledEvent(trackIdx, 'stall')) {
+        appendDebugLog('warn', `stalled/suspend #${trackIdx + 1} pos=${(player.currentTime || 0).toFixed(2)}`);
+      }
       scheduleLightStallHeal('stalled');
     };
     player.onended = () => {
@@ -1333,6 +1439,7 @@
 
       if (player.error) {
         resetStallBreaker();
+        resetTrackGuard(trackIdx >= 0 ? trackIdx : 0);
         playTrack(trackIdx >= 0 ? trackIdx : 0, sanitizeResumePos(player.currentTime || 0, player.duration), true);
         return;
       }
@@ -1341,6 +1448,7 @@
         const nearEnd = isFinite(player.duration) && player.duration > 0 && (player.currentTime || 0) >= player.duration - 1.2;
         if (nearEnd && trackIdx >= 0) {
           resetStallBreaker();
+          resetTrackGuard(trackIdx);
           playTrack(trackIdx, 0, true);
           return;
         }
@@ -1652,4 +1760,4 @@
   </script>
 </body>
 </html>
-<!-- 版本: 第5版 (www/index.html - 对称边界切歌、尾段防卡死与 code=2 跳点兜底) -->
+<!-- 版本: 第6版 (www/index.html - 300ms stalled去重、尾段停止续播与 code=2 同点熔断) -->
