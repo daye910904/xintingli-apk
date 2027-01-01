@@ -198,7 +198,7 @@
     const MAX_TAIL_HEAL_COUNT = 2;
     const CODE2_SAME_POINT_EPS = 1.2;
     const CODE2_WINDOW_MS = 15000;
-    const MAX_CODE2_SAME_POINT = 2;
+    const MAX_CODE2_SAME_POINT = 1;
 
     const player = document.getElementById('player');
     const canvas = document.getElementById('waveCanvas');
@@ -1153,6 +1153,7 @@
       const sameSpot = lastStallHealPos >= 0 && Math.abs(cur - lastStallHealPos) < 3.0;
       if (sameSpot && stallHealCount >= MAX_STALL_HEAL) {
         clearHealTimers();
+        badTrackBlacklist.add(trackAtCall);
         try { player.pause(); } catch {}
         playBtn.textContent = '▶';
         const msg = `位置 ${fmt(cur)} 多次缓冲卡死，已停止自愈`;
@@ -1274,6 +1275,15 @@
       const sessionAtError = playSeq;
       appendDebugLog('err', `player.onerror code=${code} retry=${netRetryCount} src=${src}`);
       if (code === 2 && activeTrack >= 0) {
+        if (netRetryCount >= 1 || badTrackBlacklist.has(activeTrack)) {
+          badTrackBlacklist.add(activeTrack);
+          netRetryCount = 0;
+          try { player.pause(); } catch {}
+          setImportStatus(`缓存/分段读取多次中断(code=2)，已停止自动续播 #${activeTrack + 1}`, 'err');
+          showToast('该文件多次断流，已停止自动续播', 5000);
+          playBtn.textContent = '▶';
+          return;
+        }
         const cb = handleCode2WithCircuitBreaker(player, activeTrack, src);
         if (cb.action === 'stop') {
           netRetryCount = 0;
@@ -1282,16 +1292,14 @@
           playBtn.textContent = '▶';
           return;
         }
-        if (netRetryCount < 1) {
-          netRetryCount++;
-          const pos = sanitizeResumePos(cb.resumePos, player.duration);
-          const wasPlaying = !player.paused;
-          setTimeout(() => {
-            if (sessionAtError !== playSeq || trackIdx !== activeTrack) return;
-            playTrack(activeTrack, pos, wasPlaying, true);
-          }, 320);
-          return;
-        }
+        netRetryCount++;
+        const pos = sanitizeResumePos(cb.resumePos, player.duration);
+        const wasPlaying = !player.paused;
+        setTimeout(() => {
+          if (sessionAtError !== playSeq || trackIdx !== activeTrack) return;
+          playTrack(activeTrack, pos, wasPlaying, true);
+        }, 320);
+        return;
       }
       netRetryCount = 0;
       resetStallBreaker();
@@ -1366,28 +1374,43 @@
     };
 
     let rafId = null;
+    function checkRepeatSentenceBoundary(source = 'raf') {
+      if (player.paused || !repeatSentence || trackIdx < 0) return;
+      const cs = sentences[idx];
+      const cur = player.currentTime || 0;
+      if (!cs || !isFinite(cs.start) || !isFinite(cs.end) || cs.end >= 9000) return;
+      if (Date.now() <= seekLockUntil) return;
+
+      const rate = getEffectiveSpeed();
+      const endPad = (timingCfg.endPad || 0) * Math.max(1, rate);
+      const stopAt = Math.max(cs.start + 0.15, cs.end - endPad);
+      const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
+
+      if (cur >= stopAt || cur < restartAt - 0.25) {
+        seekLockUntil = Date.now() + 260;
+        try { player.currentTime = restartAt; } catch (_) {}
+        if (document.hidden) {
+          appendDebugLog('info', `后台单句循环回跳 (${source}) #${idx + 1} -> ${restartAt.toFixed(2)}`);
+        }
+      }
+    }
+
     function startPrecisionLoop() {
       stopPrecisionLoop();
+      if (document.hidden) return;
       const tick = () => {
-        if (!player.paused && repeatSentence) {
-          const cs = sentences[idx];
-          const cur = player.currentTime || 0;
-          if (cs && isFinite(cs.start) && isFinite(cs.end) && cs.end < 9000 && Date.now() > seekLockUntil) {
-            const rate = getEffectiveSpeed();
-            const endPad = (timingCfg.endPad || 0) * Math.max(1, rate);
-            const stopAt = Math.max(cs.start + 0.15, cs.end - endPad);
-            const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
-            if (cur >= stopAt || cur < restartAt - 0.25) {
-              seekLockUntil = Date.now() + 260;
-              player.currentTime = restartAt;
-            }
-          }
+        if (document.hidden || player.paused || !repeatSentence) {
+          rafId = null;
+          return;
         }
+        checkRepeatSentenceBoundary('raf');
         rafId = requestAnimationFrame(tick);
       };
       rafId = requestAnimationFrame(tick);
     }
-    function stopPrecisionLoop() { if (rafId) { cancelAnimationFrame(rafId); rafId = null; } }
+    function stopPrecisionLoop() {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    }
 
     player.onplay = () => {
       applySpeedToPlayer(getEffectiveSpeed());
@@ -1649,11 +1672,20 @@
     let lastSaveTs = 0;
     player.ontimeupdate = () => {
       const cur = player.currentTime || 0;
-      timeDisplay.textContent = `${fmt(cur)} / ${fmt(player.duration || 0)}`;
-      drawWave();
-      if (!repeatSentence && hasSubtitles) {
+      if (!document.hidden) {
+        timeDisplay.textContent = `${fmt(cur)} / ${fmt(player.duration || 0)}`;
+        drawWave();
+      }
+      if (repeatSentence) {
+        checkRepeatSentenceBoundary('timeupdate');
+      } else if (hasSubtitles) {
         const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
-        if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
+        if (f !== -1 && f !== idx) {
+          idx = f;
+          subOverlay.textContent = sentences[f].text;
+          if (!document.hidden) renderList();
+          updateMediaSession();
+        }
       }
       const now = Date.now();
       if (now - lastSaveTs > 5000) { lastSaveTs = now; saveProgressNow(); }
@@ -1723,8 +1755,25 @@
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { saveProgressNow(); persistAll(); ensureKeepAlive(); }
-      else { ensureKeepAlive(); }
+      if (document.hidden) {
+        stopPrecisionLoop();
+        saveProgressNow();
+        persistAll();
+        ensureKeepAlive();
+      } else {
+        ensureKeepAlive();
+        if (hasSubtitles && !repeatSentence) {
+          const cur = player.currentTime || 0;
+          const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
+          if (f !== -1) {
+            idx = f;
+            subOverlay.textContent = sentences[f].text;
+          }
+        }
+        renderList();
+        drawWave();
+        if (!player.paused && repeatSentence) startPrecisionLoop();
+      }
       updateMediaSession();
     });
     window.addEventListener('focus', () => { ensureKeepAlive(); updateMediaSession(); });
@@ -1760,4 +1809,4 @@
   </script>
 </body>
 </html>
-<!-- 版本: 第6版 (www/index.html - 300ms stalled去重、尾段停止续播与 code=2 同点熔断) -->
+<!-- 版本: 第8版 (www/index.html - 后台 timeupdate 接管单句循环、前台 rAF 提精度) -->
