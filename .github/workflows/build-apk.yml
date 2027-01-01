@@ -9,22 +9,31 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - uses: actions/setup-java@v5
+      - name: Setup Java
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
       - name: Setup Android SDK env
         run: |
+          echo "::group::Setup Android SDK env"
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "[INFO] ANDROID_HOME=$SDK_DIR exists=$([ -d "$SDK_DIR" ] && echo yes || echo no)"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Android SDK directory not found: $SDK_DIR"
+          fi
+          echo "::endgroup::"
 
       - name: Cache Gradle & Capacitor deps
         uses: actions/cache@v4
@@ -42,28 +51,38 @@ jobs:
 
       - name: Bootstrap Capacitor Android
         run: |
+          echo "::group::Bootstrap Capacitor Android"
           if [ ! -f package.json ]; then
+            echo "[INFO] package.json missing, initializing Capacitor 6 project"
             npm init -y
-            npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-            ./node_modules/.bin/cap init "听力复读机" "com.xintingli.repeater" --web-dir www
-            ./node_modules/.bin/cap add android
+            npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 || { echo "::error::npm install capacitor@6 failed"; exit 1; }
+            ./node_modules/.bin/cap init "听力复读机" "com.xintingli.repeater" --web-dir www || { echo "::error::cap init failed"; exit 1; }
+            ./node_modules/.bin/cap add android || { echo "::error::cap add android failed"; exit 1; }
           else
             if [ -f package-lock.json ]; then
-              npm ci --no-audit --no-fund
+              echo "[INFO] Running npm ci"
+              npm ci --no-audit --no-fund || { echo "::error::npm ci failed"; exit 1; }
             else
-              npm install --no-audit --no-fund
+              echo "[INFO] Running npm install"
+              npm install --no-audit --no-fund || { echo "::error::npm install failed"; exit 1; }
             fi
             if [ ! -d node_modules/@capacitor/android ]; then
-              npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+              echo "[WARN] @capacitor/android missing, installing @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6"
+              npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 || { echo "::error::fallback install capacitor@6 failed"; exit 1; }
             fi
             if [ ! -d android ]; then
-              ./node_modules/.bin/cap add android
+              echo "[WARN] android/ directory missing, running cap add android"
+              ./node_modules/.bin/cap add android || { echo "::error::cap add android failed"; exit 1; }
             fi
           fi
+          echo "[INFO] Bootstrap done: package.json=$(test -f package.json && echo yes || echo no) android=$(test -d android && echo yes || echo no)"
+          echo "::endgroup::"
 
       - name: Configure Gradle, Manifest & App Name
         run: |
+          echo "::group::Configure Gradle, Manifest & App Name"
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
+          echo "[INFO] Wrote android/local.properties"
 
           BUILD_GRADLE="android/app/build.gradle"
           if [ -f "$BUILD_GRADLE" ]; then
@@ -75,6 +94,7 @@ jobs:
               '    implementation "androidx.media:media:1.7.0"',
               '    implementation "androidx.webkit:webkit:1.12.1"',
           ]
+          changed = False
           for d in deps:
               pkg = d.split('"')[1]
               if pkg not in s:
@@ -82,13 +102,23 @@ jobs:
                       s = s.replace("dependencies {", "dependencies {\n" + d, 1)
                   else:
                       s += "\ndependencies {\n" + d + "\n}\n"
-          p.write_text(s, encoding="utf-8")
+                  changed = True
+                  print(f"[INFO] Added dependency: {pkg}")
+              else:
+                  print(f"[INFO] Dependency already present: {pkg}")
+          if changed:
+              p.write_text(s, encoding="utf-8")
           PY
+          else
+            echo "::warning::$BUILD_GRADLE not found"
           fi
 
           STRINGS_XML="android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
             sed -i 's|<string name="app_name">.*</string>|<string name="app_name">听力复读机</string>|g' "$STRINGS_XML"
+            echo "[INFO] Updated app_name in $STRINGS_XML"
+          else
+            echo "::warning::$STRINGS_XML not found"
           fi
 
           MANIFEST="android/app/src/main/AndroidManifest.xml"
@@ -110,6 +140,7 @@ jobs:
               tag = f'<uses-permission android:name="{perm}" />'
               if tag not in xml:
                   xml = xml.replace("<application", f"    {tag}\n    <application", 1)
+                  print(f"[INFO] Manifest added permission: {perm}")
 
           if "PlaybackForegroundService" not in xml:
               svc = (
@@ -133,9 +164,12 @@ jobs:
                   '    </application>'
               )
               xml = xml.replace("</application>", svc, 1)
+              print("[INFO] Manifest injected PlaybackForegroundService and BootReceiver")
 
           p.write_text(xml, encoding="utf-8")
           PY
+          else
+            echo "::warning::$MANIFEST not found"
           fi
 
           cat <<'EOF' > android/build-repos.gradle
@@ -154,6 +188,7 @@ jobs:
           EOF
           if [ -f android/build.gradle ] && ! grep -q "build-repos.gradle" android/build.gradle; then
             echo 'apply from: "build-repos.gradle"' >> android/build.gradle
+            echo "[INFO] Applied build-repos.gradle to android/build.gradle"
           fi
 
           cat <<'EOF' > android/gradle.properties
@@ -163,15 +198,19 @@ jobs:
           android.useAndroidX=true
           android.enableJetifier=true
           EOF
+          echo "[INFO] Wrote android/gradle.properties"
+          echo "::endgroup::"
 
       - name: Write Native Bridge Sources
         run: |
+          echo "::group::Write Native Bridge Sources"
           mkdir -p android/app/src/main/java/com/xintingli/repeater
 
           cat <<'EOF' > android/app/src/main/java/com/xintingli/repeater/FolderPickerPlugin.java
           package com.xintingli.repeater;
 
           import android.app.Activity;
+          import android.util.Log;
 
           import com.getcapacitor.Plugin;
           import com.getcapacitor.PluginCall;
@@ -180,6 +219,8 @@ jobs:
 
           @CapacitorPlugin(name = "FolderPicker")
           public class FolderPickerPlugin extends Plugin {
+              private static final String TAG = "XintingliFolderPicker";
+
               @PluginMethod
               public void pickFolder(PluginCall call) {
                   Activity activity = getActivity();
@@ -188,15 +229,18 @@ jobs:
                       target = (MainActivity) activity;
                   }
                   if (target == null) {
+                      Log.e(TAG, "pickFolder failed: Activity unavailable");
                       call.reject("Activity unavailable");
                       return;
                   }
                   final MainActivity host = target;
+                  Log.i(TAG, "pickFolder -> openFolderPickerNative");
                   host.runOnUiThread(() -> {
                       try {
                           host.openFolderPickerNative();
                           call.resolve();
                       } catch (Exception e) {
+                          Log.e(TAG, "pickFolder error", e);
                           call.reject(e.getMessage());
                       }
                   });
@@ -210,15 +254,18 @@ jobs:
                       target = (MainActivity) activity;
                   }
                   if (target == null) {
+                      Log.e(TAG, "pickFiles failed: Activity unavailable");
                       call.reject("Activity unavailable");
                       return;
                   }
                   final MainActivity host = target;
+                  Log.i(TAG, "pickFiles -> openMultiFilePickerNative");
                   host.runOnUiThread(() -> {
                       try {
                           host.openMultiFilePickerNative();
                           call.resolve();
                       } catch (Exception e) {
+                          Log.e(TAG, "pickFiles error", e);
                           call.reject(e.getMessage());
                       }
                   });
@@ -233,20 +280,33 @@ jobs:
           import android.content.Context;
           import android.content.Intent;
           import android.os.Build;
+          import android.util.Log;
 
           public class BootReceiver extends BroadcastReceiver {
+              private static final String TAG = "XintingliBootReceiver";
+
               @Override
               public void onReceive(Context context, Intent intent) {
-                  if (context == null || intent == null) return;
+                  if (context == null || intent == null) {
+                      Log.w(TAG, "onReceive skipped: null context or intent");
+                      return;
+                  }
                   String action = intent.getAction();
-                  if (action == null) return;
+                  if (action == null) {
+                      Log.w(TAG, "onReceive skipped: null action");
+                      return;
+                  }
 
                   boolean ok = Intent.ACTION_BOOT_COMPLETED.equals(action)
                           || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
                           || "android.intent.action.QUICKBOOT_POWERON".equals(action)
                           || "com.htc.intent.action.QUICKBOOT_POWERON".equals(action);
-                  if (!ok) return;
+                  if (!ok) {
+                      Log.i(TAG, "onReceive ignored action=" + action);
+                      return;
+                  }
 
+                  Log.i(TAG, "onReceive matched action=" + action + ", starting PlaybackForegroundService");
                   try {
                       Intent svc = new Intent(context, PlaybackForegroundService.class);
                       svc.putExtra("from_boot", true);
@@ -254,12 +314,15 @@ jobs:
                           try {
                               context.startForegroundService(svc);
                           } catch (Exception e) {
+                              Log.w(TAG, "startForegroundService failed, fallback startService", e);
                               context.startService(svc);
                           }
                       } else {
                           context.startService(svc);
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.e(TAG, "failed to start PlaybackForegroundService on boot", e);
+                  }
               }
           }
           EOF
@@ -285,12 +348,14 @@ jobs:
           import android.support.v4.media.MediaMetadataCompat;
           import android.support.v4.media.session.MediaSessionCompat;
           import android.support.v4.media.session.PlaybackStateCompat;
+          import android.util.Log;
           import android.view.KeyEvent;
 
           import androidx.core.app.NotificationCompat;
           import androidx.media.app.NotificationCompat.MediaStyle;
 
           public class PlaybackForegroundService extends Service {
+              private static final String TAG = "XintingliFGS";
               public static final String CHANNEL_ID = "xintingli_media_keepalive";
               public static final int NOTIF_ID = 1001;
               private static final String PREF = "xintingli_playback_pref";
@@ -314,6 +379,7 @@ jobs:
               @Override
               public void onCreate() {
                   super.onCreate();
+                  Log.i(TAG, "onCreate");
                   initWakeLock();
                   createChannel();
                   Notification n = buildNotification(false, currentTitle, currentArtist);
@@ -323,8 +389,11 @@ jobs:
                       } else {
                           startForeground(NOTIF_ID, n);
                       }
-                  } catch (Exception ignored) {
-                      try { startForeground(NOTIF_ID, n); } catch (Exception ignored2) {}
+                  } catch (Exception e) {
+                      Log.w(TAG, "startForeground typed failed, retry untyped", e);
+                      try { startForeground(NOTIF_ID, n); } catch (Exception e2) {
+                          Log.e(TAG, "startForeground retry failed", e2);
+                      }
                   }
                   initMediaSession();
                   restoreLastState();
@@ -337,7 +406,9 @@ jobs:
                           wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xintingli:playback_wl");
                           wakeLock.setReferenceCounted(false);
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.e(TAG, "initWakeLock failed", e);
+                  }
               }
 
               private void syncWakeLock(boolean playing) {
@@ -345,13 +416,19 @@ jobs:
                   try {
                       if (playing) {
                           if (wakeLock.isHeld()) {
-                              try { wakeLock.release(); } catch (Exception ignored) {}
+                              try { wakeLock.release(); } catch (Exception e) {
+                                  Log.w(TAG, "wakeLock release before re-acquire failed", e);
+                              }
                           }
                           wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+                          Log.i(TAG, "wakeLock acquired");
                       } else if (wakeLock.isHeld()) {
                           wakeLock.release();
+                          Log.i(TAG, "wakeLock released");
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.e(TAG, "syncWakeLock failed playing=" + playing, e);
+                  }
               }
 
               private void initMediaSession() {
@@ -362,11 +439,11 @@ jobs:
                                       | MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
                       );
                       mediaSession.setCallback(new MediaSessionCompat.Callback() {
-                          @Override public void onPlay()  { MainActivity.dispatchKeyFromService("MediaPlay"); }
-                          @Override public void onPause() { MainActivity.dispatchKeyFromService("MediaPause"); }
-                          @Override public void onStop()  { MainActivity.dispatchKeyFromService("MediaPause"); }
-                          @Override public void onSkipToPrevious() { MainActivity.dispatchKeyFromService("MediaTrackPrevious"); }
-                          @Override public void onSkipToNext()     { MainActivity.dispatchKeyFromService("MediaTrackNext"); }
+                          @Override public void onPlay()  { Log.i(TAG, "session onPlay"); MainActivity.dispatchKeyFromService("MediaPlay"); }
+                          @Override public void onPause() { Log.i(TAG, "session onPause"); MainActivity.dispatchKeyFromService("MediaPause"); }
+                          @Override public void onStop()  { Log.i(TAG, "session onStop"); MainActivity.dispatchKeyFromService("MediaPause"); }
+                          @Override public void onSkipToPrevious() { Log.i(TAG, "session prev"); MainActivity.dispatchKeyFromService("MediaTrackPrevious"); }
+                          @Override public void onSkipToNext()     { Log.i(TAG, "session next"); MainActivity.dispatchKeyFromService("MediaTrackNext"); }
 
                           @Override
                           public boolean onMediaButtonEvent(Intent mediaButtonEvent) {
@@ -374,6 +451,7 @@ jobs:
                                   KeyEvent ke = mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
                                   if (ke != null && ke.getAction() == KeyEvent.ACTION_DOWN) {
                                       String code = MainActivity.mapMediaKeyCode(ke.getKeyCode());
+                                      Log.i(TAG, "onMediaButtonEvent keyCode=" + ke.getKeyCode() + " mapped=" + code);
                                       if (code != null) {
                                           MainActivity.dispatchKeyFromService(code);
                                           return true;
@@ -385,7 +463,10 @@ jobs:
                       });
                       updatePlaybackState(false);
                       mediaSession.setActive(true);
-                  } catch (Exception ignored) {}
+                      Log.i(TAG, "MediaSession initialized");
+                  } catch (Exception e) {
+                      Log.e(TAG, "initMediaSession failed", e);
+                  }
               }
 
               private void updatePlaybackState(boolean playing) {
@@ -403,7 +484,9 @@ jobs:
                               .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, playing ? 1.0f : 0.0f)
                               .build();
                       mediaSession.setPlaybackState(pb);
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.e(TAG, "updatePlaybackState failed", e);
+                  }
               }
 
               private void createChannel() {
@@ -419,7 +502,9 @@ jobs:
                           ch.setSound(null, null);
                           NotificationManager nm = getSystemService(NotificationManager.class);
                           if (nm != null) nm.createNotificationChannel(ch);
-                      } catch (Exception ignored) {}
+                      } catch (Exception e) {
+                          Log.e(TAG, "createChannel failed", e);
+                      }
                   }
               }
 
@@ -471,6 +556,7 @@ jobs:
               }
 
               public void attachActivity(MainActivity activity) {
+                  Log.i(TAG, "attachActivity activity=" + (activity != null));
               }
 
               public void updateState(boolean playing, String title, String artist) {
@@ -488,6 +574,7 @@ jobs:
                   currentTitle = nextTitle;
                   currentArtist = nextArtist;
                   lastNotifyTs = now;
+                  Log.i(TAG, "updateState playing=" + playing + " title=" + currentTitle);
                   syncWakeLock(playing);
                   persistState();
 
@@ -500,14 +587,18 @@ jobs:
                           mediaSession.setMetadata(meta);
                           mediaSession.setActive(true);
                           updatePlaybackState(playing);
-                      } catch (Exception ignored) {}
+                      } catch (Exception e) {
+                          Log.e(TAG, "updateState mediaSession failed", e);
+                      }
                   }
 
                   try {
                       Notification n = buildNotification(playing, currentTitle, currentArtist);
                       NotificationManager nm = getSystemService(NotificationManager.class);
                       if (nm != null) nm.notify(NOTIF_ID, n);
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.e(TAG, "updateState notify failed", e);
+                  }
               }
 
               private void persistState() {
@@ -519,7 +610,9 @@ jobs:
                               .putString("artist", currentArtist)
                               .putLong("ts", System.currentTimeMillis())
                               .apply();
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.e(TAG, "persistState failed", e);
+                  }
               }
 
               private void restoreLastState() {
@@ -528,6 +621,7 @@ jobs:
                       boolean wasPlaying = sp.getBoolean("playing", false);
                       String title = sp.getString("title", "听力复读机");
                       String artist = sp.getString("artist", "");
+                      Log.i(TAG, "restoreLastState wasPlaying=" + wasPlaying + " title=" + title);
                       if (wasPlaying) {
                           currentPlaying = true;
                           currentTitle = title;
@@ -538,19 +632,26 @@ jobs:
                               Notification n = buildNotification(true, title, artist);
                               NotificationManager nm = getSystemService(NotificationManager.class);
                               if (nm != null) nm.notify(NOTIF_ID, n);
-                          } catch (Exception ignored) {}
+                          } catch (Exception e) {
+                              Log.e(TAG, "restoreLastState notify failed", e);
+                          }
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.e(TAG, "restoreLastState failed", e);
+                  }
               }
 
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
                   if (intent != null) {
                       if (intent.hasExtra("key_code")) {
-                          MainActivity.dispatchKeyFromService(intent.getStringExtra("key_code"));
+                          String kc = intent.getStringExtra("key_code");
+                          Log.i(TAG, "onStartCommand key_code=" + kc);
+                          MainActivity.dispatchKeyFromService(kc);
                       }
                       if (intent.getBooleanExtra("from_boot", false)
                               || intent.getBooleanExtra("from_restart", false)) {
+                          Log.i(TAG, "onStartCommand restart/boot foreground");
                           try {
                               Notification n = buildNotification(currentPlaying, currentTitle, currentArtist);
                               if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -558,7 +659,9 @@ jobs:
                               } else {
                                   startForeground(NOTIF_ID, n);
                               }
-                          } catch (Exception ignored) {}
+                          } catch (Exception e) {
+                              Log.e(TAG, "onStartCommand startForeground failed", e);
+                          }
                       }
                   }
                   return START_STICKY;
@@ -567,6 +670,7 @@ jobs:
               @Override
               public void onTaskRemoved(Intent rootIntent) {
                   super.onTaskRemoved(rootIntent);
+                  Log.w(TAG, "onTaskRemoved, scheduling restart");
                   scheduleRestart(1500L);
               }
 
@@ -597,23 +701,30 @@ jobs:
                                       pi
                               );
                           }
+                          Log.i(TAG, "scheduleRestart set delayMs=" + delayMs);
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.e(TAG, "scheduleRestart failed", e);
+                  }
               }
 
               @Override
               public IBinder onBind(Intent intent) {
+                  Log.i(TAG, "onBind");
                   return binder;
               }
 
               @Override
               public void onDestroy() {
+                  Log.i(TAG, "onDestroy");
                   syncWakeLock(false);
                   if (mediaSession != null) {
                       try {
                           mediaSession.setActive(false);
                           mediaSession.release();
-                      } catch (Exception ignored) {}
+                      } catch (Exception e) {
+                          Log.e(TAG, "release mediaSession failed", e);
+                      }
                       mediaSession = null;
                   }
                   super.onDestroy();
@@ -641,6 +752,7 @@ jobs:
           import android.os.SystemClock;
           import android.provider.DocumentsContract;
           import android.provider.OpenableColumns;
+          import android.util.Log;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebResourceRequest;
@@ -682,6 +794,7 @@ jobs:
           import java.util.concurrent.Executors;
 
           public class MainActivity extends BridgeActivity {
+              private static final String TAG = "XintingliMain";
               private static final long SAME_KEY_DEDUP_MS = 350L;
               private static final String MEDIA_DOMAIN = "appassets.androidplatform.net";
               private static final int MAX_CACHE_BATCHES = 5;
@@ -724,6 +837,7 @@ jobs:
                       mediaService = b.getService();
                       bound = true;
                       binding = false;
+                      Log.i(TAG, "onServiceConnected");
                       mediaService.attachActivity(MainActivity.this);
                       if (!lastBridgeTitle.isEmpty() || lastBridgePlaying) {
                           mediaService.updateState(lastBridgePlaying, lastBridgeTitle, lastBridgeArtist);
@@ -732,6 +846,7 @@ jobs:
 
                   @Override
                   public void onServiceDisconnected(ComponentName name) {
+                      Log.w(TAG, "onServiceDisconnected");
                       bound = false;
                       binding = false;
                       mediaService = null;
@@ -743,9 +858,10 @@ jobs:
                   activeInstance = new WeakReference<>(this);
                   cacheBaseDir = new File(getCacheDir(), "xintingli_trees");
                   if (!cacheBaseDir.exists()) cacheBaseDir.mkdirs();
+                  Log.i(TAG, "onCreate cacheBaseDir=" + cacheBaseDir.getAbsolutePath());
                   notifPermissionLauncher = registerForActivityResult(
                           new ActivityResultContracts.RequestPermission(),
-                          granted -> {}
+                          granted -> Log.i(TAG, "POST_NOTIFICATIONS granted=" + granted)
                   );
                   folderLauncher = registerForActivityResult(
                           new ActivityResultContracts.StartActivityForResult(),
@@ -768,6 +884,7 @@ jobs:
                   if (dirs == null || dirs.length <= MAX_CACHE_BATCHES) return;
                   Arrays.sort(dirs, Comparator.comparingLong(File::lastModified));
                   int removeCount = dirs.length - MAX_CACHE_BATCHES;
+                  Log.i(TAG, "pruneOldCacheBatches dirs=" + dirs.length + " removeCount=" + removeCount);
                   for (int i = 0; i < removeCount; i++) {
                       deleteRecursive(dirs[i]);
                   }
@@ -781,7 +898,11 @@ jobs:
                           for (File c : children) deleteRecursive(c);
                       }
                   }
-                  try { f.delete(); } catch (Exception ignored) {}
+                  try {
+                      if (!f.delete()) Log.w(TAG, "deleteRecursive failed for " + f.getAbsolutePath());
+                  } catch (Exception e) {
+                      Log.e(TAG, "deleteRecursive exception for " + f.getAbsolutePath(), e);
+                  }
               }
 
               private void scheduleBridgeAttach() {
@@ -795,9 +916,12 @@ jobs:
                       try {
                           if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                                   != PackageManager.PERMISSION_GRANTED && notifPermissionLauncher != null) {
+                              Log.i(TAG, "requesting POST_NOTIFICATIONS");
                               notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
                           }
-                      } catch (Exception ignored) {}
+                      } catch (Exception e) {
+                          Log.e(TAG, "requestPostNotificationsIfNeeded failed", e);
+                      }
                   }
               }
 
@@ -805,6 +929,7 @@ jobs:
               public void onStart() {
                   super.onStart();
                   activeInstance = new WeakReference<>(this);
+                  Log.i(TAG, "onStart");
                   scheduleBridgeAttach();
               }
 
@@ -812,6 +937,7 @@ jobs:
               public void onResume() {
                   super.onResume();
                   activeInstance = new WeakReference<>(this);
+                  Log.i(TAG, "onResume bound=" + bound + " binding=" + binding);
                   scheduleBridgeAttach();
                   flushPendingFolderToWeb();
                   if (!bound && !binding) {
@@ -823,6 +949,7 @@ jobs:
               protected void onNewIntent(Intent intent) {
                   super.onNewIntent(intent);
                   activeInstance = new WeakReference<>(this);
+                  Log.i(TAG, "onNewIntent");
                   scheduleBridgeAttach();
               }
 
@@ -830,6 +957,7 @@ jobs:
                   runOnUiThread(() -> {
                       if (folderLauncher == null) {
                           lastStatusMsg = "folderLauncher 未初始化";
+                          Log.e(TAG, lastStatusMsg);
                           return;
                       }
                       Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -838,9 +966,11 @@ jobs:
                                       | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                       );
                       try {
+                          Log.i(TAG, "launching ACTION_OPEN_DOCUMENT_TREE");
                           folderLauncher.launch(intent);
                       } catch (Exception e) {
                           lastStatusMsg = "拉起目录选择器失败: " + e.getMessage();
+                          Log.e(TAG, lastStatusMsg, e);
                           WebView wv = getBridge() != null ? getBridge().getWebView() : null;
                           if (wv != null) {
                               wv.evaluateJavascript(
@@ -856,6 +986,7 @@ jobs:
                   runOnUiThread(() -> {
                       if (multiFileLauncher == null) {
                           lastStatusMsg = "multiFileLauncher 未初始化";
+                          Log.e(TAG, lastStatusMsg);
                           return;
                       }
                       Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -867,15 +998,20 @@ jobs:
                       });
                       intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                       try {
+                          Log.i(TAG, "launching multi-file ACTION_OPEN_DOCUMENT");
                           multiFileLauncher.launch(intent);
                       } catch (Exception e) {
                           lastStatusMsg = "拉起多文件选择器失败: " + e.getMessage();
+                          Log.e(TAG, lastStatusMsg, e);
                       }
                   });
               }
 
               private void handleMultiFileResult(int resultCode, Intent data) {
-                  if (resultCode != RESULT_OK || data == null) return;
+                  if (resultCode != RESULT_OK || data == null) {
+                      Log.i(TAG, "handleMultiFileResult cancelled resultCode=" + resultCode);
+                      return;
+                  }
                   List<Uri> uris = new ArrayList<>();
                   if (data.getClipData() != null) {
                       ClipData cd = data.getClipData();
@@ -886,6 +1022,7 @@ jobs:
                   } else if (data.getData() != null) {
                       uris.add(data.getData());
                   }
+                  Log.i(TAG, "handleMultiFileResult uris=" + uris.size());
                   if (uris.isEmpty()) return;
                   ioPool.execute(() -> importPickedFiles(uris));
               }
@@ -898,7 +1035,9 @@ jobs:
                           String n = c.getString(0);
                           if (n != null && !n.trim().isEmpty()) return n.trim();
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.w(TAG, "queryDisplayName failed uri=" + uri, e);
+                  }
                   String seg = uri.getLastPathSegment();
                   return (seg != null && !seg.isEmpty()) ? seg : "file";
               }
@@ -909,6 +1048,7 @@ jobs:
                   File cacheRoot = new File(cacheBaseDir, batchId);
                   if (!cacheRoot.exists()) cacheRoot.mkdirs();
                   JSONArray arr = new JSONArray();
+                  int okCount = 0, errCount = 0;
                   for (Uri uri : uris) {
                       String name = queryDisplayName(uri);
                       if (!isSupported(name)) continue;
@@ -918,12 +1058,20 @@ jobs:
                           File outFile = new File(cacheRoot, safeFileName);
                           try (InputStream in = getContentResolver().openInputStream(uri);
                                OutputStream os = new FileOutputStream(outFile)) {
-                              if (in == null) continue;
+                              if (in == null) {
+                                  errCount++;
+                                  Log.w(TAG, "importPickedFiles null stream for " + name);
+                                  continue;
+                              }
                               byte[] buf = new byte[65536];
                               int n;
                               while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
                           }
-                          if (!outFile.exists() || outFile.length() <= 0L) continue;
+                          if (!outFile.exists() || outFile.length() <= 0L) {
+                              errCount++;
+                              Log.w(TAG, "importPickedFiles empty output for " + name);
+                              continue;
+                          }
                           mediaCache.put(id, outFile);
                           String httpUrl = "https://" + MEDIA_DOMAIN + "/media/" + batchId + "/" + Uri.encode(safeFileName);
                           JSONObject obj = new JSONObject();
@@ -933,8 +1081,13 @@ jobs:
                           obj.put("mime", guessMime(name));
                           obj.put("url", httpUrl);
                           arr.put(obj);
-                      } catch (Exception ignored) {}
+                          okCount++;
+                      } catch (Exception e) {
+                          errCount++;
+                          Log.e(TAG, "importPickedFiles failed for " + name, e);
+                      }
                   }
+                  Log.i(TAG, "importPickedFiles batchId=" + batchId + " ok=" + okCount + " err=" + errCount);
                   if (arr.length() > 0) {
                       pendingFolderName = "多选导入";
                       pendingFolderJson = arr.toString();
@@ -943,13 +1096,19 @@ jobs:
               }
 
               private void handleFolderResult(int resultCode, Intent data) {
-                  if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+                  if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                      Log.i(TAG, "handleFolderResult cancelled resultCode=" + resultCode);
+                      return;
+                  }
                   Uri treeUri = data.getData();
                   try {
                       int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                       if (flags == 0) flags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
                       getContentResolver().takePersistableUriPermission(treeUri, flags);
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.w(TAG, "takePersistableUriPermission failed", e);
+                  }
+                  Log.i(TAG, "handleFolderResult treeUri=" + treeUri);
                   ioPool.execute(() -> scanTree(treeUri));
               }
 
@@ -963,7 +1122,9 @@ jobs:
                           String n = c.getString(0);
                           if (n != null && !n.trim().isEmpty()) return n.trim();
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.w(TAG, "resolveFolderName query failed", e);
+                  }
                   try {
                       String path = treeUri.getPath();
                       if (path != null) {
@@ -973,13 +1134,18 @@ jobs:
                           tail = URLDecoder.decode(tail, StandardCharsets.UTF_8.name()).trim();
                           if (!tail.isEmpty()) return tail;
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.w(TAG, "resolveFolderName decode failed", e);
+                  }
                   return "导入文件夹";
               }
 
               private void scanTree(Uri treeUri) {
                   String docId = DocumentsContract.getTreeDocumentId(treeUri);
-                  if (docId == null || docId.isEmpty()) return;
+                  if (docId == null || docId.isEmpty()) {
+                      Log.e(TAG, "scanTree empty docId for treeUri=" + treeUri);
+                      return;
+                  }
                   pruneOldCacheBatches();
                   Uri rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
                   String folderName = resolveFolderName(treeUri, rootUri);
@@ -987,7 +1153,9 @@ jobs:
                   File cacheRoot = new File(cacheBaseDir, batchId);
                   if (!cacheRoot.exists()) cacheRoot.mkdirs();
                   JSONArray arr = new JSONArray();
+                  long t0 = SystemClock.uptimeMillis();
                   collectFiles(treeUri, docId, batchId, "", cacheRoot, arr);
+                  Log.i(TAG, "scanTree done folder=" + folderName + " items=" + arr.length() + " elapsedMs=" + (SystemClock.uptimeMillis() - t0));
                   pendingFolderName = folderName;
                   pendingFolderJson = arr.toString();
                   flushPendingFolderToWeb();
@@ -1002,7 +1170,10 @@ jobs:
                           DocumentsContract.Document.COLUMN_SIZE
                   };
                   try (Cursor c = getContentResolver().query(childrenUri, projection, null, null, null)) {
-                      if (c == null) return;
+                      if (c == null) {
+                          Log.w(TAG, "collectFiles null cursor parentDocId=" + parentDocId);
+                          return;
+                      }
                       int idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
                       int nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
                       int mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
@@ -1024,12 +1195,18 @@ jobs:
                                   File outFile = new File(cacheRoot, safeFileName);
                                   try (InputStream in = getContentResolver().openInputStream(fileUri);
                                        OutputStream os = new FileOutputStream(outFile)) {
-                                      if (in == null) continue;
+                                      if (in == null) {
+                                          Log.w(TAG, "collectFiles null stream rel=" + rel);
+                                          continue;
+                                      }
                                       byte[] buf = new byte[65536];
                                       int n;
                                       while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
                                   }
-                                  if (!outFile.exists() || outFile.length() <= 0L) continue;
+                                  if (!outFile.exists() || outFile.length() <= 0L) {
+                                      Log.w(TAG, "collectFiles empty output rel=" + rel);
+                                      continue;
+                                  }
                                   mediaCache.put(id, outFile);
                                   String httpUrl = "https://" + MEDIA_DOMAIN + "/media/" + batchId + "/" + Uri.encode(safeFileName);
                                   JSONObject obj = new JSONObject();
@@ -1039,10 +1216,14 @@ jobs:
                                   obj.put("mime", guessMime(name));
                                   obj.put("url", httpUrl);
                                   out.put(obj);
-                              } catch (Exception ignored) {}
+                              } catch (Exception e) {
+                                  Log.e(TAG, "collectFiles copy failed rel=" + rel, e);
+                              }
                           }
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      Log.e(TAG, "collectFiles query failed parentDocId=" + parentDocId, e);
+                  }
               }
 
               private String buildHttpUrlForFile(File f) {
@@ -1075,10 +1256,14 @@ jobs:
                       for (String seg : segs) {
                           if (seg.isEmpty()) continue;
                           String decoded = URLDecoder.decode(seg, StandardCharsets.UTF_8.name());
-                          if ("..".equals(decoded)) return null;
+                          if ("..".equals(decoded)) {
+                              Log.w(TAG, "serveCachedMediaWithRange rejected traversal path=" + path);
+                              return null;
+                          }
                           target = new File(target, decoded);
                       }
                   } catch (Exception e) {
+                      Log.e(TAG, "serveCachedMediaWithRange decode failed path=" + path, e);
                       return null;
                   }
 
@@ -1088,9 +1273,11 @@ jobs:
                       baseCanonical = cacheBaseDir.getCanonicalPath();
                       targetCanonical = target.getCanonicalPath();
                   } catch (IOException e) {
+                      Log.e(TAG, "serveCachedMediaWithRange canonical failed", e);
                       return null;
                   }
                   if (!targetCanonical.startsWith(baseCanonical + File.separator) || !target.isFile()) {
+                      Log.w(TAG, "serveCachedMediaWithRange missing file target=" + targetCanonical);
                       return null;
                   }
 
@@ -1136,12 +1323,14 @@ jobs:
                                           : Math.min(totalLen - 1L, Long.parseLong(ePart));
                               }
                           }
-                      } catch (NumberFormatException ignored) {
+                      } catch (NumberFormatException e) {
+                          Log.w(TAG, "invalid Range header=" + rangeHeader, e);
                           start = 0L;
                           end = totalLen - 1L;
                       }
 
                       if (start >= totalLen || start > end) {
+                          Log.w(TAG, "416 Range Not Satisfiable file=" + target.getName() + " range=" + rangeHeader + " len=" + totalLen);
                           respHeaders.put("Content-Range", "bytes */" + totalLen);
                           return new WebResourceResponse(
                                   mime, null, 416, "Range Not Satisfiable",
@@ -1185,6 +1374,7 @@ jobs:
                                       if (left <= 0L) closeQuietly();
                                       return b;
                                   } catch (IOException e) {
+                                      Log.w(TAG, "rangeStream read() error file=" + target.getName(), e);
                                       closeQuietly();
                                       return -1;
                                   }
@@ -1208,6 +1398,7 @@ jobs:
                                       if (n <= 0 || left <= 0L) closeQuietly();
                                       return n;
                                   } catch (IOException e) {
+                                      Log.w(TAG, "rangeStream read(buf) error file=" + target.getName(), e);
                                       closeQuietly();
                                       return -1;
                                   }
@@ -1230,6 +1421,7 @@ jobs:
                       };
                       return new WebResourceResponse(mime, null, statusCode, reason, respHeaders, rangeStream);
                   } catch (IOException e) {
+                      Log.e(TAG, "serveCachedMediaWithRange open failed file=" + target.getName(), e);
                       return null;
                   }
               }
@@ -1257,7 +1449,11 @@ jobs:
                   if (name == null || json == null) return;
                   mainHandler.post(() -> {
                       WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                      if (webView == null) return;
+                      if (webView == null) {
+                          Log.w(TAG, "flushPendingFolderToWeb webView null, folder=" + name);
+                          return;
+                      }
+                      Log.i(TAG, "flushPendingFolderToWeb folder=" + name);
                       String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
                               + JSONObject.quote(name) + "," + JSONObject.quote(json) + ");";
                       webView.evaluateJavascript(js, null);
@@ -1271,7 +1467,9 @@ jobs:
                       try {
                           webView.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
                           webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
-                      } catch (Exception ignored) {}
+                      } catch (Exception e) {
+                          Log.w(TAG, "WebSettings configure failed", e);
+                      }
                       if (!webViewClientInstalled && getBridge() != null) {
                           webView.setWebViewClient(new BridgeWebViewClient(getBridge()) {
                               @Override
@@ -1282,10 +1480,12 @@ jobs:
                               }
                           });
                           webViewClientInstalled = true;
+                          Log.i(TAG, "WebViewClient installed with Range interceptor");
                       }
                       if (!bridgeRegistered) {
                           webView.addJavascriptInterface(new NativeBridge(this), "AndroidBridge");
                           bridgeRegistered = true;
+                          Log.i(TAG, "AndroidBridge registered");
                       }
                       flushPendingKeys(webView);
                   };
@@ -1303,7 +1503,8 @@ jobs:
                           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                               try {
                                   startForegroundService(intent);
-                              } catch (Exception ignored) {
+                              } catch (Exception e) {
+                                  Log.w(TAG, "startForegroundService failed, fallback startService", e);
                                   startService(intent);
                               }
                           } else {
@@ -1313,9 +1514,11 @@ jobs:
                       if (!bound && !binding) {
                           binding = true;
                           boolean ok = bindService(intent, serviceConn, Context.BIND_AUTO_CREATE);
+                          Log.i(TAG, "bindService ok=" + ok);
                           if (!ok) binding = false;
                       }
-                  } catch (Exception ignored) {
+                  } catch (Exception e) {
+                      Log.e(TAG, "ensureServiceBoundOnce failed", e);
                       binding = false;
                   }
               }
@@ -1325,6 +1528,7 @@ jobs:
                   MainActivity act = activeInstance.get();
                   if (act != null) act.sendKeyToWeb(code);
                   else {
+                      Log.w(TAG, "dispatchKeyFromService queued code=" + code);
                       synchronized (pendingKeys) {
                           pendingKeys.clear();
                           pendingKeys.add(code);
@@ -1348,12 +1552,14 @@ jobs:
                       if (keyToSend == null || keyToSend.isEmpty()) return;
                       WebView webView = getBridge() != null ? getBridge().getWebView() : null;
                       if (webView == null) {
+                          Log.w(TAG, "sendKeyToWeb webView null, queuing code=" + keyToSend);
                           synchronized (pendingKeys) {
                               pendingKeys.clear();
                               pendingKeys.add(keyToSend);
                           }
                           return;
                       }
+                      Log.i(TAG, "sendKeyToWeb code=" + keyToSend);
                       String js = "window.dispatchEvent(new CustomEvent('xintingli-media-key',{detail:"
                               + JSONObject.quote(keyToSend) + "}));";
                       webView.evaluateJavascript(js, null);
@@ -1367,6 +1573,7 @@ jobs:
                       copy = new ArrayList<>(pendingKeys);
                       pendingKeys.clear();
                   }
+                  Log.i(TAG, "flushPendingKeys count=" + copy.size());
                   for (String code : copy) {
                       String js = "window.dispatchEvent(new CustomEvent('xintingli-media-key',{detail:"
                               + JSONObject.quote(code) + "}));";
@@ -1379,6 +1586,7 @@ jobs:
                   if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
                       String mapped = mapMediaKeyCode(event.getKeyCode());
                       if (mapped != null) {
+                          Log.i(TAG, "dispatchKeyEvent keyCode=" + event.getKeyCode() + " -> " + mapped);
                           sendKeyToWeb(mapped);
                           return true;
                       }
@@ -1401,8 +1609,11 @@ jobs:
 
               @Override
               public void onDestroy() {
+                  Log.i(TAG, "onDestroy bound=" + bound);
                   if (bound) {
-                      try { unbindService(serviceConn); } catch (Exception ignored) {}
+                      try { unbindService(serviceConn); } catch (Exception e) {
+                          Log.w(TAG, "unbindService failed", e);
+                      }
                       bound = false;
                   }
                   binding = false;
@@ -1416,11 +1627,13 @@ jobs:
 
                   @JavascriptInterface
                   public void pickFolder() {
+                      Log.i(TAG, "JS bridge pickFolder");
                       activity.openFolderPickerNative();
                   }
 
                   @JavascriptInterface
                   public void pickFiles() {
+                      Log.i(TAG, "JS bridge pickFiles");
                       activity.openMultiFilePickerNative();
                   }
 
@@ -1431,6 +1644,7 @@ jobs:
 
                   @JavascriptInterface
                   public void clearPendingFolder() {
+                      Log.i(TAG, "JS bridge clearPendingFolder");
                       activity.pendingFolderName = null;
                       activity.pendingFolderJson = null;
                   }
@@ -1438,18 +1652,26 @@ jobs:
                   @JavascriptInterface
                   public String getMediaUrl(String id) {
                       File f = activity.mediaCache.get(id);
-                      return (f != null && f.exists()) ? activity.buildHttpUrlForFile(f) : "";
+                      if (f == null || !f.exists()) {
+                          Log.w(TAG, "getMediaUrl miss id=" + id);
+                          return "";
+                      }
+                      return activity.buildHttpUrlForFile(f);
                   }
 
                   @JavascriptInterface
                   public String readTextMedia(String id) {
                       File f = activity.mediaCache.get(id);
-                      if (f == null || !f.exists()) return "";
+                      if (f == null || !f.exists()) {
+                          Log.w(TAG, "readTextMedia miss id=" + id);
+                          return "";
+                      }
                       try (FileInputStream fis = new FileInputStream(f)) {
                           byte[] data = new byte[(int) Math.min(f.length(), 2 * 1024 * 1024)];
                           int n = fis.read(data);
                           return n > 0 ? new String(data, 0, n, StandardCharsets.UTF_8) : "";
                       } catch (Exception e) {
+                          Log.e(TAG, "readTextMedia failed id=" + id, e);
                           return "";
                       }
                   }
@@ -1466,6 +1688,7 @@ jobs:
                       activity.lastBridgePlaying = playing;
                       activity.lastBridgeTitle = safeTitle;
                       activity.lastBridgeArtist = safeArtist;
+                      Log.i(TAG, "JS bridge setPlaybackState playing=" + playing + " title=" + safeTitle);
 
                       activity.mainHandler.post(() -> {
                           if (activity.bound && activity.mediaService != null) {
@@ -1476,13 +1699,17 @@ jobs:
               }
           }
           EOF
+          echo "[INFO] Native Bridge Sources written"
+          echo "::endgroup::"
 
       - name: Patch Web Assets (Keepalive Hook & Safe Seek)
         run: |
+          echo "::group::Patch Web Assets"
           python3 - <<'PY'
           from pathlib import Path
           p = Path("www/index.html")
           if not p.exists():
+              print("::warning::www/index.html not found, skipped")
               raise SystemExit(0)
           s = p.read_text(encoding="utf-8")
 
@@ -1490,26 +1717,37 @@ jobs:
           new_hook = "if (code) { try { ensureKeepAlive(); } catch {} dispatchMediaKey(String(code)); }"
           if old_hook in s and new_hook not in s:
               s = s.replace(old_hook, new_hook, 1)
-          elif new_hook not in s:
+              print("[INFO] Patched keepalive hook in www/index.html")
+          elif new_hook in s:
+              print("[INFO] Keepalive hook already present in www/index.html")
+          else:
               print("::warning::Patch Web Assets anchor not found, skipped")
 
           p.write_text(s, encoding="utf-8")
           PY
+          echo "::endgroup::"
 
       - name: Sync Capacitor Android
         run: |
-          ./node_modules/.bin/cap sync android
-          ls -la android/app/src/main/assets/capacitor.config.json || true
+          echo "::group::Sync Capacitor Android"
+          ./node_modules/.bin/cap sync android || { echo "::error::cap sync android failed"; exit 1; }
+          ls -la android/app/src/main/assets/capacitor.config.json || echo "::warning::capacitor.config.json missing"
+          echo "::endgroup::"
 
       - name: Assemble Debug APK
         working-directory: android
         run: |
-          ./gradlew assembleDebug --offline --stacktrace || ./gradlew assembleDebug --stacktrace
+          echo "::group::Assemble Debug APK"
+          if ! ./gradlew assembleDebug --offline --stacktrace; then
+            echo "::warning::Offline assembleDebug failed, retrying online"
+            ./gradlew assembleDebug --stacktrace || { echo "::error::assembleDebug failed"; exit 1; }
+          fi
           ls -lh app/build/outputs/apk/debug/
+          echo "::endgroup::"
 
       - uses: actions/upload-artifact@v4
         with:
           name: xintingli-repeater-debug-apk-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-# 版本: 第7版 (cache-v11 + MAX_CACHE_BATCHES=5 + SAF多文件桥接 + Range流兜底)
+# 版本: 第7版+日志 (cache-v11 + MAX_CACHE_BATCHES=5 + SAF多文件桥接 + Range流兜底 + 全链路运行/报错日志)
