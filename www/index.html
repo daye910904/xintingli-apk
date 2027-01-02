@@ -140,6 +140,10 @@
         <button class="btn btn-active" id="mergeBtn" style="padding:4px 8px;font-size:11px" onclick="toggleMergeSentences()">🧩 整句合并</button>
         <button class="btn btn-active" id="vadBtn" style="padding:4px 8px;font-size:11px" onclick="toggleAutoVad()">🎯 静音吸附</button>
         <span id="vadStatus">默认开启</span>
+        <button class="btn" id="shiftPrevBtn" style="padding:4px 8px;font-size:11px" onclick="stepSubLineShift(-1)">句-1</button>
+        <button class="btn" id="shiftResetBtn" style="padding:4px 8px;font-size:11px" onclick="setSubLineShift(0)">句0</button>
+        <button class="btn" id="shiftNextBtn" style="padding:4px 8px;font-size:11px" onclick="stepSubLineShift(1)">句+1</button>
+        <span id="shiftStatus">句偏移: 0</span>
       </div>
 
       <div class="hint">
@@ -203,6 +207,10 @@
     const speedLabel = document.getElementById('speedLabel');
     const plSummary = document.getElementById('plSummary');
     const vadStatus = document.getElementById('vadStatus');
+    const shiftStatus = document.getElementById('shiftStatus');
+    const shiftPrevBtn = document.getElementById('shiftPrevBtn');
+    const shiftResetBtn = document.getElementById('shiftResetBtn');
+    const shiftNextBtn = document.getElementById('shiftNextBtn');
     const trackModeBtn = document.getElementById('trackModeBtn');
     const mergeBtn = document.getElementById('mergeBtn');
     const vadBtn = document.getElementById('vadBtn');
@@ -237,6 +245,7 @@
     let persistTimer = null;
     let retryTimer = null;
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
+    let subLineShift = 0;
     let sleepEndTs = 0;
     let sleepInterval = null;
     const warnedEmptyBridgeIds = new Set();
@@ -516,6 +525,23 @@
       else if (!vadSnappedForTrack) vadStatus.textContent = '默认开启';
     }
 
+    function syncSubLineShiftUI() {
+      const label = subLineShift > 0 ? `+${subLineShift}` : String(subLineShift);
+      shiftStatus.textContent = `句偏移: ${label}`;
+      shiftPrevBtn.classList.toggle('btn-active', subLineShift < 0);
+      shiftNextBtn.classList.toggle('btn-active', subLineShift > 0);
+      shiftResetBtn.classList.toggle('btn-active', subLineShift === 0);
+    }
+
+    function applyLineShiftToSentences(rows, shift = 0) {
+      const k = Number(shift) || 0;
+      if (!k || !Array.isArray(rows) || rows.length <= 1) return rows;
+      return rows.map((row, i) => {
+        const srcIdx = Math.max(0, Math.min(rows.length - 1, i + k));
+        return { ...row, text: rows[srcIdx].text };
+      });
+    }
+
     function mergeToWholeSentences(rows) {
       if (!mergeSentencesMode || !Array.isArray(rows) || rows.length <= 1) return rows;
       const merged = [];
@@ -542,15 +568,29 @@
     function rebuildSentencesFromRaw() {
       const base = mergeToWholeSentences(rawSentences);
       const off = timingCfg.subOffset || 0;
-      sentences = base.map((s, i) => {
+      const shifted = base.map((s, i) => {
         if (!isFinite(s.end) || s.end > 9000) return { ...s };
         const start = Math.max(0, s.start + off);
         const end = Math.max(start + 0.2, s.end + off);
         return { ...s, start, end, _idx: i };
       });
+      sentences = hasSubtitles ? applyLineShiftToSentences(shifted, subLineShift) : shifted;
       if (idx >= sentences.length) idx = 0;
+      syncSubLineShiftUI();
       renderList();
       if (sentences[idx]) subOverlay.textContent = sentences[idx].text;
+    }
+
+    function setSubLineShift(nextShift) {
+      subLineShift = Math.max(-3, Math.min(3, Number(nextShift) || 0));
+      rebuildSentencesFromRaw();
+      persistAll();
+      updateMediaSession();
+      showToast(`字幕句偏移: ${subLineShift > 0 ? '+' : ''}${subLineShift} 句`);
+    }
+
+    function stepSubLineShift(delta) {
+      setSubLineShift(subLineShift + (Number(delta) || 0));
     }
 
     function updateTimingConfig() {
@@ -676,7 +716,7 @@
         const db = await openDB();
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        store.put({ id: 'meta', currentListName, timingCfg, trackLoopMode, mergeSentencesMode, autoVadEnabled, speed: currentSpeed });
+        store.put({ id: 'meta', currentListName, timingCfg, subLineShift, trackLoopMode, mergeSentencesMode, autoVadEnabled, speed: currentSpeed });
         for (const [name, pl] of Object.entries(playlists)) {
           store.put({
             id: 'pl:' + name, name, lastTrackIdx: pl.lastTrackIdx || 0, speed: pl.speed || currentSpeed || 1,
@@ -714,6 +754,7 @@
           if (item.id === 'meta') {
             savedCurrent = item.currentListName || '';
             if (item.timingCfg) timingCfg = { ...timingCfg, ...item.timingCfg };
+            if (typeof item.subLineShift === 'number') subLineShift = Math.max(-3, Math.min(3, item.subLineShift));
             if (item.trackLoopMode) trackLoopMode = item.trackLoopMode;
             if (typeof item.mergeSentencesMode === 'boolean') mergeSentencesMode = item.mergeSentencesMode;
             if (typeof item.autoVadEnabled === 'boolean') autoVadEnabled = item.autoVadEnabled;
@@ -729,7 +770,7 @@
             };
           }
         }
-        syncTimingInputs(); syncTrackModeUI(); syncMergeAndVadUI();
+        syncTimingInputs(); syncSubLineShiftUI(); syncTrackModeUI(); syncMergeAndVadUI();
         const names = Object.keys(playlists);
         if (names.length) {
           currentListName = playlists[savedCurrent] ? savedCurrent : names[0];
@@ -1359,17 +1400,28 @@
     }
 
     let lastSaveTs = 0;
+    let lastSubSwitchAt = 0;
     player.ontimeupdate = () => {
       const cur = player.currentTime || 0;
+      const now = Date.now();
       timeDisplay.textContent = `${fmt(cur)} / ${fmt(player.duration || 0)}`;
       drawWave();
       if (repeatSentence) {
         checkRepeatSentenceByTime(cur);
-      } else if (hasSubtitles) {
-        const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
-        if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
+      } else if (hasSubtitles && !player.seeking && now > seekLockUntil) {
+        const curSent = sentences[idx];
+        const inCurrent = curSent && cur >= (curSent.start - 0.2) && cur < (curSent.end + 0.25);
+        if (!inCurrent && (now - lastSubSwitchAt) > 350) {
+          const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
+          if (f !== -1 && f !== idx) {
+            lastSubSwitchAt = now;
+            idx = f;
+            subOverlay.textContent = sentences[f].text;
+            renderList();
+            updateMediaSession();
+          }
+        }
       }
-      const now = Date.now();
       if (now - lastSaveTs > 5000) { lastSaveTs = now; saveProgressNow(); }
     };
 
@@ -1411,8 +1463,9 @@
       const s = sentences[idx];
       const title = hasSubtitles && s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '听力复读机');
       const modeText = trackLoopMode === 'single' ? ' · 单篇循环' : '';
+      const shiftText = subLineShift ? ` · 句偏移${subLineShift > 0 ? '+' : ''}${subLineShift}` : '';
       const rate = getEffectiveSpeed();
-      const artist = `${currentListName || '本地'} · ${rate}x${modeText}${repeatSentence ? ' · 单句重复' : ''}`;
+      const artist = `${currentListName || '本地'} · ${rate}x${modeText}${shiftText}${repeatSentence ? ' · 单句重复' : ''}`;
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album: repeatSentence ? '单句重复中' : '听力复读机' });
         navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
@@ -1463,7 +1516,7 @@
     });
 
     loadSavedPlaylists().then(() => {
-      syncTrackModeUI(); syncMergeAndVadUI(); refreshListSelect(); renderList(); drawWave(); updateMediaSession();
+      syncTrackModeUI(); syncMergeAndVadUI(); syncSubLineShiftUI(); refreshListSelect(); renderList(); drawWave(); updateMediaSession();
       try {
         const last = window.AndroidBridge?.getLastStatus?.();
         if (last) setImportStatus(last, 'err');
@@ -1472,4 +1525,4 @@
   </script>
 </body>
 </html>
-<!-- 版本: 第8.1版 (同步活跃批次给原生桥、持久化 batchId、resolveTrackUrl 空告警去重) -->
+<!-- 版本: 第8.2版 (合入句级偏移 subLineShift 与调音栏按钮、持久化及 ontimeupdate 滞回保护) -->
