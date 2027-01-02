@@ -195,6 +195,7 @@
     const PERSIST_DEBOUNCE_MS = 120;
     const REPEAT_COOLDOWN_MS = 400;
     const REPEAT_MIN_ADVANCE_SEC = 0.5;
+    const CODE2_CIRCUIT_WINDOW_MS = 15000;
 
     const player = document.getElementById('player');
     const canvas = document.getElementById('waveCanvas');
@@ -239,6 +240,8 @@
     let playSeq = 0;
     let currentSpeed = 1;
     let code2ReloadedSeq = 0;
+    let lastCode2TrackIdx = -1;
+    let lastCode2At = 0;
     let lastRepeatAt = 0;
     let seekLockUntil = 0;
     let boundaryNavLockUntil = 0;
@@ -1061,7 +1064,6 @@
       return Math.max(0, p);
     }
 
-    // 精简播放器核心：单一 playSeq 作废旧回调，无多层自愈补丁
     function playTrack(i, resumePos = 0, autoPlay = true) {
       const pl = playlists[currentListName];
       if (!pl || i < 0 || i >= pl.tracks.length) return;
@@ -1120,7 +1122,6 @@
       persistAll();
     }
 
-    // code=2 只做一次受控重拉，不再嵌套局部恢复 + 多层 heal
     player.onerror = () => {
       clearPendingRetry();
       const err = player.error;
@@ -1133,19 +1134,35 @@
 
       const pl = playlists[currentListName];
       const item = pl?.tracks?.[activeTrack];
-      if (code === 2 && item && !item.file && code2ReloadedSeq !== seq) {
-        code2ReloadedSeq = seq;
-        syncActiveMediaBatch(item);
-        const freshUrl = resolveTrackUrl(item);
-        if (freshUrl) {
-          const safePos = sanitizeResumePos(pos, player.duration);
-          setImportStatus(`检测到断流(code=2)，正在重拉 #${activeTrack + 1}...`, 'err');
-          retryTimer = setTimeout(() => {
-            retryTimer = null;
-            if (seq !== playSeq || trackIdx !== activeTrack) return;
-            playTrack(activeTrack, safePos, true);
-          }, 300);
+      const now = Date.now();
+
+      if (code === 2 && item && !item.file) {
+        const isRepeatedBurst = (lastCode2TrackIdx === activeTrack) && ((now - lastCode2At) <= CODE2_CIRCUIT_WINDOW_MS);
+        lastCode2TrackIdx = activeTrack;
+        lastCode2At = now;
+
+        if (isRepeatedBurst) {
+          playBtn.textContent = '▶';
+          const msg = `第 #${activeTrack + 1} 集 15s 内连续断流(code=2)，已熔断自动重拉，请检查原生拦截流`;
+          setImportStatus(msg, 'err');
+          showToast(msg, 6000);
           return;
+        }
+
+        if (code2ReloadedSeq !== seq) {
+          code2ReloadedSeq = seq;
+          syncActiveMediaBatch(item);
+          const freshUrl = resolveTrackUrl(item);
+          if (freshUrl) {
+            const safePos = sanitizeResumePos(pos, player.duration);
+            setImportStatus(`检测到断流(code=2)，正在重拉 #${activeTrack + 1}...`, 'err');
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              if (seq !== playSeq || trackIdx !== activeTrack) return;
+              playTrack(activeTrack, safePos, true);
+            }, 300);
+            return;
+          }
         }
       }
 
@@ -1194,7 +1211,6 @@
       player.currentTime = target;
     };
 
-    // 精简单句循环：仅由 timeupdate 驱动
     function checkRepeatSentenceByTime(cur) {
       if (!repeatSentence || player.paused || player.seeking || trackIdx < 0) return;
       const cs = sentences[idx];
@@ -1214,6 +1230,11 @@
     player.onplay = () => {
       applySpeedToPlayer(getEffectiveSpeed());
       playBtn.textContent = '⏸';
+      const item = playlists[currentListName]?.tracks?.[trackIdx];
+      if (item && !player.error) {
+        importStatusEl.textContent = `状态：播放中 #${trackIdx + 1} ${item.name}`;
+        importStatusEl.className = 'status-bar ok';
+      }
       ensureKeepAlive();
       updateMediaSession();
     };
@@ -1525,4 +1546,4 @@
   </script>
 </body>
 </html>
-<!-- 版本: 第8.2版 (合入句级偏移 subLineShift 与调音栏按钮、持久化及 ontimeupdate 滞回保护) -->
+<!-- 版本: 第8.3版 (重拉后恢复状态栏、15s 连续 code=2 熔断保护) -->
